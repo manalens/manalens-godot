@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash or steam_deck
+##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck or store_app_id
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -719,6 +719,7 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"hang_launch": await _hang_launch(result)
 		"hang_crash": _hang_crash_mode(result)
 		"steam_deck": _steam_deck_mode(result)
+		"store_app_id": _store_app_id_mode(result)
 		_: _failures.append("unknown mode %s" % mode)
 
 
@@ -1842,3 +1843,111 @@ func _steam_deck_mode(result: Dictionary) -> void:
 		other.queue_free()
 	OS.unset_environment("SteamDeck")
 	_fresh()
+
+
+## store_app_id (P-2905): context.app.store_app_id is the store_app_id option,
+## or else the Steam App ID from GodotSteam getAppID(). The option wins. Only
+## 1 to 10 digits are sent; other values are dropped. Only the App ID is read
+## from Steam. Needs no network.
+func _store_app_id_mode(result: Dictionary) -> void:
+	# 1. No option and no GodotSteam addon: no key, no more tries.
+	_check(_app_ids({}) == [""], "store_app_id: a key without an option or Steam")
+
+	# 2. The option, as text or as a number, on every event (game_open first).
+	_check(_app_ids({"store_app_id": "1234560"}) == ["1234560"], "store_app_id: the text option was not sent on every event")
+	_check(_app_ids({"store_app_id": 1234560}) == ["1234560"], "store_app_id: the number option was not sent")
+	_check(_app_ids({"store_app_id": " 480 "}) == ["480"], "store_app_id: spaces around the option were not removed")
+	_check(_app_ids({"store_app_id": "1234567890"}) == ["1234567890"], "store_app_id: 10 digits were not sent")
+
+	# 3. Not 1 to 10 digits: dropped.
+	for bad in ["12345678901", "12a", "-5", "1.5", "١٢٣", "0x10", -5, 1.5, true]:
+		_check(_app_ids({"store_app_id": bad}) == [""], "store_app_id: the value %s was sent" % [bad])
+	_check(Manalens.valid_store_app_id("0") and not Manalens.valid_store_app_id(""), "store_app_id: valid_store_app_id is wrong")
+
+	var steam = load("res://fake_steam.gd").new()
+	steam.steam_id = 76561197960287930
+	steam.app_id = 480
+	Engine.register_singleton("Steam", steam)
+
+	# 4. Steam running: the App ID, with no code from the game, and no other Steam data.
+	_fresh()
+	var auto = _app_id_sdk({})
+	result["steam_app"] = _last_named(auto, "app_id_event").context.app
+	_check(_queue_app_ids(auto) == ["480"], "store_app_id: the Steam App ID was not sent on every event: %s" % [_queue_app_ids(auto)])
+	_check(not JSON.stringify(auto._queue).contains(str(steam.steam_id)), "store_app_id: the SteamID64 is in the queue")
+	_stop(auto)
+	auto.queue_free()
+
+	# 5. The option wins over Steam.
+	_fresh()
+	var manual = _app_id_sdk({"store_app_id": "1234560"})
+	_check(_queue_app_ids(manual) == ["1234560"], "store_app_id: Steam won over the option: %s" % [_queue_app_ids(manual)])
+	_stop(manual)
+	manual.queue_free()
+
+	# 6. Steam starts after the SDK (App ID 0 at first): a later tick reads it.
+	_fresh()
+	steam.app_id = 0
+	var slow = _app_id_sdk({})
+	_check(_queue_app_ids(slow) == [""], "store_app_id: a key with App ID 0")
+	steam.app_id = 480
+	slow._on_tick()
+	_check(slow._context().app.get("store_app_id", "") == "480", "store_app_id: not read after Steam started")
+	_stop(slow)
+	slow.queue_free()
+
+	# 7. It stops after AUTO_IDENTIFY_TRIES reads.
+	_fresh()
+	steam.app_id = 0
+	var late = _app_id_sdk({})
+	for i in Manalens.AUTO_IDENTIFY_TRIES:
+		late._on_tick()
+	steam.app_id = 480
+	late._on_tick()
+	_check(not late._context().app.has("store_app_id"), "store_app_id: read after the tries ran out")
+	_stop(late)
+	late.queue_free()
+
+	# 8. Steam not running: no key.
+	_fresh()
+	steam.running = false
+	var closed = _app_id_sdk({})
+	closed._on_tick()
+	_check(_queue_app_ids(closed) == [""], "store_app_id: a key while Steam is not running")
+	_stop(closed)
+	closed.queue_free()
+
+	Engine.unregister_singleton("Steam")
+	steam.free()
+	_fresh()
+
+
+func _app_id_sdk(values: Dictionary):
+	var sdk = load("res://fixture_sdk.gd").new()
+	add_child(sdk)
+	var options := {"flush_at": 50}
+	options.merge(values, true)
+	sdk.init(_fixture_options(OFFLINE_ENDPOINT, options))
+	sdk.track("app_id_event")
+	return sdk
+
+
+## The distinct store_app_id values ("" for none) of the events in the queue.
+func _queue_app_ids(sdk) -> Array:
+	var out := []
+	for entry in sdk._queue:
+		var value := String(entry.event.context.app.get("store_app_id", ""))
+		if not out.has(value):
+			out.append(value)
+	return out
+
+
+## A fresh SDK with these options and no Steam: the store_app_id values it sent.
+func _app_ids(values: Dictionary) -> Array:
+	_fresh()
+	var sdk = _app_id_sdk(values)
+	var ids := _queue_app_ids(sdk)
+	_check(sdk._queue.size() >= 2, "store_app_id: expected game_open and app_id_event, got %d events" % sdk._queue.size())
+	_stop(sdk)
+	sdk.queue_free()
+	return ids

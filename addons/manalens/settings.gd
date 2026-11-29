@@ -18,6 +18,7 @@ const ITEMS := [
 	["app_version", TYPE_STRING, "", PROPERTY_HINT_NONE, "", false],
 	["build", TYPE_STRING, "", PROPERTY_HINT_NONE, "", false],
 	["storefront", TYPE_STRING, "", PROPERTY_HINT_ENUM_SUGGESTION, STOREFRONTS, false],
+	["store_app_id", TYPE_STRING, "", PROPERTY_HINT_PLACEHOLDER_TEXT, "Empty: read from Steam", false],
 	["platform", TYPE_STRING, "", PROPERTY_HINT_ENUM_SUGGESTION, PLATFORMS, false],
 	["auto_identify", TYPE_STRING, "", PROPERTY_HINT_ENUM_SUGGESTION, ",steam", false],
 	["steam_link", TYPE_BOOL, false, PROPERTY_HINT_NONE, "", false],
