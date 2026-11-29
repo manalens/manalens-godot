@@ -41,7 +41,7 @@ signal send_failed(status: int, dropped: int)
 signal steam_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
-const LIBRARY_VERSION := "0.9.0"
+const LIBRARY_VERSION := "0.10.0"
 const CONFIG_PATH := "user://manalens.cfg"
 const QUEUE_PATH := "user://manalens_queue.json"
 ## The hang that the watchdog thread saw while the main thread was stuck
@@ -76,6 +76,9 @@ const AUTO_IDENTIFY := ["steam"]
 ## GodotSteam may start Steam after the SDK. Try again on the flush timer this
 ## many times (about one minute with the default flush interval).
 const AUTO_IDENTIFY_TRIES := 6
+## context.app.store_app_id: the store's app ID of this build, only digits, at
+## most this many characters (a Steam App ID such as "1234560").
+const STORE_APP_ID_MAX := 10
 ## Protected traits (P-2814): only a server with the secret key may set them.
 ## The collector drops them from game events, so traits() does not send them.
 const PROTECTED_TRAITS := ["email", "itch_user_id", "stripe_customer_id", "paddle_customer_id"]
@@ -123,6 +126,12 @@ var _options := {
 	"app_version": "",
 	"build": "",
 	"storefront": "",
+	## The store's app ID of this build (P-2905), as text: only digits, at
+	## most 10 (a Steam App ID such as "1234560"). A demo has its own Steam
+	## App ID, so Manalens can tell the demo from the full game. Empty: read
+	## from Steam (GodotSteam getAppID()) when the addon is present and Steam
+	## is running. A value here wins. Another value is ignored.
+	"store_app_id": "",
 	## Empty: detected from OS.get_name(). Set it for a console build (a
 	## console port of Godot): ps5, xbox_series, xbox_one, switch or switch2.
 	"platform": "",
@@ -182,6 +191,8 @@ var _initialized := false
 ## true on a server build without track_server_builds: no automatic client events.
 var _server_quiet := false
 var _device := ""  # context.app.device: "steam_deck" when Steam sets SteamDeck=1; read once in init()
+var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
+var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true when init() ran with enabled = false: every call is a no-op.
 var _disabled := false
 ## The config file exists but could not be read: it may hold an opt-out, so
@@ -266,7 +277,7 @@ var _frame_noise_re := RegEx.create_from_string("^\\[\\d+\\]\\s*|0x[0-9A-Fa-f]+|
 # Public API ------------------------------------------------------------------
 
 ## Start the SDK. Keys: publishable_key, endpoint (required); enabled, app_version, build,
-## storefront, platform, auto_identify, consent_required, flush_interval_s, flush_at, max_queue,
+## storefront, store_app_id, platform, auto_identify, consent_required, flush_interval_s, flush_at, max_queue,
 ## handle_quit, quit_timeout_s, capture_engine_errors, capture_warnings,
 ## max_auto_errors_per_session, capture_crash_stacks, hang_threshold_seconds,
 ## track_server_builds, debug. The values of Project Settings >
@@ -315,6 +326,9 @@ func init(options: Dictionary = {}) -> void:
 		_options.auto_identify = ""
 	_auto_identify_tries = AUTO_IDENTIFY_TRIES if String(_options.auto_identify) != "" else 0
 	_steam_link_tries = AUTO_IDENTIFY_TRIES if bool(_options.steam_link) else 0
+	_store_app_id = _store_app_id_option()
+	_store_app_id_tries = 0 if _store_app_id != "" else AUTO_IDENTIFY_TRIES
+	_try_store_app_id()
 	_initialized = true
 	# Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). platform does not change.
 	_device = "steam_deck" if OS.get_environment("SteamDeck") == "1" else ""
@@ -941,6 +955,7 @@ func _on_tick() -> void:
 	# Only an open one: during shutdown() a tick must not start a new session.
 	if _focused and _session_id != "":
 		_touch()
+	_try_store_app_id()
 	_try_auto_identify()
 	_try_steam_link()
 	_save_session()
@@ -1070,6 +1085,61 @@ func _steam_id() -> String:
 	if (typeof(id) != TYPE_INT and typeof(id) != TYPE_STRING) or String.num_int64(int(id)) == "0":
 		return ""
 	return String.num_int64(int(id))
+
+
+## The store_app_id option as text, or "" when it is empty or not valid.
+## A number is accepted as well as text.
+func _store_app_id_option() -> String:
+	var value = _options.store_app_id
+	var text := ""
+	if typeof(value) == TYPE_INT:
+		text = String.num_int64(value)
+	elif typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME:
+		text = String(value).strip_edges()
+	elif value != null:
+		text = "?"
+	if text != "" and not valid_store_app_id(text):
+		push_warning("Manalens: store_app_id must be 1 to %d digits (a Steam App ID); ignored" % STORE_APP_ID_MAX)
+		text = ""
+	return text
+
+
+## No store_app_id option: read the Steam App ID of this build (GodotSteam
+## getAppID(), SteamUtils()->GetAppID()). Needs the GodotSteam addon and a
+## running Steam client; without them it does nothing. The game may start
+## Steam after the SDK: tried again on the flush timer, as auto_identify.
+## Only the App ID is read.
+func _try_store_app_id() -> void:
+	if _store_app_id_tries <= 0 or _store_app_id != "":
+		return
+	_store_app_id_tries -= 1
+	if not Engine.has_singleton("Steam"):
+		_store_app_id_tries = 0  # No GodotSteam addon: nothing to do.
+		return
+	var steam: Object = Engine.get_singleton("Steam")
+	if steam == null or not steam.has_method("getAppID"):
+		_store_app_id_tries = 0
+		return
+	if steam.has_method("isSteamRunning") and not bool(steam.call("isSteamRunning")):
+		return
+	var id = steam.call("getAppID")
+	if typeof(id) != TYPE_INT or int(id) <= 0:
+		return  # 0: Steam is not started yet.
+	var text := String.num_int64(int(id))
+	if valid_store_app_id(text):
+		_store_app_id = text
+		_store_app_id_tries = 0
+
+
+## true when the text can be context.app.store_app_id: 1 to 10 ASCII digits.
+static func valid_store_app_id(text: String) -> bool:
+	if text.length() < 1 or text.length() > STORE_APP_ID_MAX:
+		return false
+	for i in text.length():
+		var code := text.unicode_at(i)
+		if code < 48 or code > 57:
+			return false
+	return true
 
 
 ## The user ID of auto_identify: "steam_" and the SHA-256 (hex) of
@@ -1263,6 +1333,8 @@ func _context() -> Dictionary:
 			app[key] = String(_options[key])
 	if _device != "":
 		app["device"] = _device
+	if _store_app_id != "":
+		app["store_app_id"] = _store_app_id
 	var context := {
 		"app": app,
 		"locale": OS.get_locale().replace("_", "-").left(32),

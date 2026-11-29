@@ -44,6 +44,7 @@ const OFFLINE_MODES = [
   ['batch_413', 'a 413 halves the batch and sends again at once; a 413 for 1 event drops it'],
   ['hang', 'a stuck main thread: game_hang once per stuck period, written while stuck; not unfocused or in the first frames; game_crash links to it'],
   ['steam_deck', 'SteamDeck=1: context.app.device is steam_deck, platform unchanged; without it the key is absent', { SteamDeck: '1' }],
+  ['store_app_id', 'context.app.store_app_id: the option wins, else the Steam App ID (also when Steam starts later); only 1 to 10 digits'],
 ];
 
 // Each run gets this environment: without SteamDeck, so a run on a Steam Deck

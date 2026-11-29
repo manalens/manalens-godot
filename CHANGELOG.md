@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 (2026-11-29)
+
+- Store app ID (P-2905): every event has `context.app.store_app_id`, the Steam App ID of the running build as text (for example `"1234560"`). A Steam demo has its own App ID, so Manalens can tell the demo from the full game. With the GodotSteam addon and Steam running, the SDK reads it with `Steam.getAppID()`, with no code from the game. If the game starts Steam after the SDK, the SDK tries again on the flush timer, as `auto_identify` does (about one minute). It reads only the App ID from Steam. The new option and Project Setting `store_app_id` sets the value by hand and wins over Steam. Only 1 to 10 digits are sent; another value is ignored with a warning. Without a value and without Steam, the key is absent.
+- Tests: a new mode `store_app_id` (the option as text and as a number, wrong values, the Steam App ID, the option wins, Steam that starts later, the end of the tries, Steam not running, no SteamID64 in the queue). The fixtures change only by the library version.
+
 ## 0.9.0 (2026-11-28)
 
 - Breaking (P-2889): `link_url(url)` is now `get_handoff_url(url)`, and the URL parameter `mana_hid` is now `mana_handoff`. The value format does not change (`<anonymous ID>.<unix seconds>`), and the existing query, fragment, and URL encoding do not change. The SDK has no alias for the old name. The function makes a link to your website that keeps this player. The value holds the current time, so call it when the player clicks (the link works for 10 minutes). Before consent, or without an anonymous ID, the URL is returned unchanged, as before.
