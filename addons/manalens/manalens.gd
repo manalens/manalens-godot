@@ -41,7 +41,7 @@ signal send_failed(status: int, dropped: int)
 signal steam_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
-const LIBRARY_VERSION := "0.10.0"
+const LIBRARY_VERSION := "0.11.0"
 const CONFIG_PATH := "user://manalens.cfg"
 const QUEUE_PATH := "user://manalens_queue.json"
 ## The hang that the watchdog thread saw while the main thread was stuck
@@ -191,6 +191,10 @@ var _initialized := false
 ## true on a server build without track_server_builds: no automatic client events.
 var _server_quiet := false
 var _device := ""  # context.app.device: "steam_deck" when Steam sets SteamDeck=1; read once in init()
+## context.screen and context.system (P-2893): coarse device details, read
+## once in init(). Unknown values are left out; an empty object is left out.
+var _screen := {}
+var _system := {}
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true when init() ran with enabled = false: every call is a no-op.
@@ -332,6 +336,9 @@ func init(options: Dictionary = {}) -> void:
 	_initialized = true
 	# Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). platform does not change.
 	_device = "steam_deck" if OS.get_environment("SteamDeck") == "1" else ""
+	var details := device_details(_read_device())
+	_screen = details.screen
+	_system = details.system
 	_server_quiet = is_server_build() and not bool(_options.track_server_builds)
 	if _server_quiet:
 		print("Manalens: server build (dedicated_server or headless); no game_open, session or game_crash events. Set track_server_builds to send them")
@@ -1346,7 +1353,71 @@ func _context() -> Dictionary:
 	var offset := int(Time.get_time_zone_from_system().get("bias", 9999))
 	if offset >= -720 and offset <= 840:
 		context["utc_offset"] = offset
+	if not _screen.is_empty():
+		context["screen"] = _screen.duplicate()
+	if not _system.is_empty():
+		context["system"] = _system.duplicate()
 	return context
+
+
+## The raw device values from the engine. Headless and web builds give empty
+## strings or 0 for some of them; device_details() leaves those out. The
+## fixture SDK overrides this with fixed values.
+func _read_device() -> Dictionary:
+	var size := Vector2i.ZERO
+	if DisplayServer.get_name() != "headless":
+		size = DisplayServer.screen_get_size(DisplayServer.get_primary_screen())
+	var memory = OS.get_memory_info().get("physical", -1)
+	return {
+		"screen_width": size.x,
+		"screen_height": size.y,
+		"os_version": OS.get_version(),
+		"gpu": RenderingServer.get_video_adapter_name(),
+		"cpu": OS.get_processor_name(),
+		"cpu_cores": OS.get_processor_count(),
+		"memory_bytes": int(memory) if typeof(memory) in [TYPE_INT, TYPE_FLOAT] else -1,
+	}
+
+
+## Cleans raw device values into {"screen": {...}, "system": {...}} with the
+## collector limits: strings trimmed and cut (os_version 64, gpu and cpu 128),
+## screen sizes 1 to 100000, cpu_cores 1 to 1024, memory_gb 0 to 65536 (the
+## physical bytes / 1024^3, rounded). Any other value is left out. Only model
+## names and coarse numbers: no serials or IDs.
+static func device_details(raw: Dictionary) -> Dictionary:
+	var screen := {}
+	var width := _int_in(raw.get("screen_width"), 1, 100000)
+	var height := _int_in(raw.get("screen_height"), 1, 100000)
+	if width > 0 and height > 0:
+		screen["width"] = width
+		screen["height"] = height
+	var system := {}
+	for key in [["os_version", 64], ["gpu", 128], ["cpu", 128]]:
+		var value = raw.get(key[0])
+		if typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME:
+			var text := String(value).strip_edges().left(key[1]).strip_edges()
+			if text != "":
+				system[key[0]] = text
+	var cores := _int_in(raw.get("cpu_cores"), 1, 1024)
+	if cores > 0:
+		system["cpu_cores"] = cores
+	var bytes = raw.get("memory_bytes")
+	if (typeof(bytes) == TYPE_INT or typeof(bytes) == TYPE_FLOAT) and bytes > 0:
+		var gb := int(round(float(bytes) / 1073741824.0))
+		if gb <= 65536:
+			system["memory_gb"] = gb
+	return {"screen": screen, "system": system}
+
+
+## value as an int when it is a whole number from low to high, else -1.
+static func _int_in(value, low: int, high: int) -> int:
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return -1
+	if typeof(value) == TYPE_FLOAT and (is_nan(value) or value != floor(value)):
+		return -1
+	if value < low or value > high:
+		return -1
+	return int(value)
 
 
 ## Queues an event after before_send. Returns false when before_send dropped it.

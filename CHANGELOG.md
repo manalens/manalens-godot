@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0 (2026-11-29)
+
+- Device details (P-2893): every event has `context.screen` `{width, height}` (the primary screen in pixels) and `context.system` `{os_version, gpu, cpu, cpu_cores, memory_gb}`. Sources: `DisplayServer.screen_get_size()`, `OS.get_version()`, `RenderingServer.get_video_adapter_name()`, `OS.get_processor_name()`, `OS.get_processor_count()`, and `OS.get_memory_info()["physical"]` (GB, rounded). The SDK reads them once in `init()`. Strings are trimmed and cut (`os_version` 64 characters, `gpu` and `cpu` 128). A value that the engine does not give (an empty string or 0, as in a headless or web build) is left out, and an empty object is left out. Only model names and coarse numbers: no serial numbers, device IDs, or driver versions. Needs a collector that accepts `context.screen` and `context.system`.
+- Tests: a new mode `device_details` (the limits, rounding, empty values, read once in `init()`). The fixture SDK uses fixed device values, so the fixtures add the same `screen` and `system` as the Unity fixtures, and the library version.
+
 ## 0.10.0 (2026-11-29)
 
 - Store app ID (P-2905): every event has `context.app.store_app_id`, the Steam App ID of the running build as text (for example `"1234560"`). A Steam demo has its own App ID, so Manalens can tell the demo from the full game. With the GodotSteam addon and Steam running, the SDK reads it with `Steam.getAppID()`, with no code from the game. If the game starts Steam after the SDK, the SDK tries again on the flush timer, as `auto_identify` does (about one minute). It reads only the App ID from Steam. The new option and Project Setting `store_app_id` sets the value by hand and wins over Steam. Only 1 to 10 digits are sent; another value is ignored with a warning. Without a value and without Steam, the key is absent.

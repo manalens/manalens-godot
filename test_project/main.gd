@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck or store_app_id
+##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id or device_details
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -720,6 +720,7 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"hang_crash": _hang_crash_mode(result)
 		"steam_deck": _steam_deck_mode(result)
 		"store_app_id": _store_app_id_mode(result)
+		"device_details": _device_details_mode(result)
 		_: _failures.append("unknown mode %s" % mode)
 
 
@@ -1951,3 +1952,73 @@ func _app_ids(values: Dictionary) -> Array:
 	_stop(sdk)
 	sdk.queue_free()
 	return ids
+
+
+## device_details (P-2893): context.screen and context.system on every event,
+## read once in init(), with the collector limits. Needs no network.
+func _device_details_mode(result: Dictionary) -> void:
+	var Sdk = load("res://addons/manalens/manalens.gd")
+	# Cleaning rules.
+	var full: Dictionary = Sdk.device_details({
+		"screen_width": 2560, "screen_height": 1440, "os_version": "  14.5  ",
+		"gpu": " Apple M2 ", "cpu": "Apple M2", "cpu_cores": 8, "memory_bytes": 17179869184,
+	})
+	_check(full.screen == {"width": 2560, "height": 1440}, "device_details: screen %s" % [full.screen])
+	_check(full.system == {"os_version": "14.5", "gpu": "Apple M2", "cpu": "Apple M2", "cpu_cores": 8, "memory_gb": 16}, "device_details: system %s" % [full.system])
+	var long: Dictionary = Sdk.device_details({"os_version": "x".repeat(100), "gpu": "g".repeat(300), "cpu": "c".repeat(129)})
+	_check(String(long.system.get("os_version", "")).length() == 64, "device_details: os_version is not cut to 64")
+	_check(String(long.system.get("gpu", "")).length() == 128, "device_details: gpu is not cut to 128")
+	_check(String(long.system.get("cpu", "")).length() == 128, "device_details: cpu is not cut to 128")
+	var memory_cases := [[16642998272, 16], [8053063680, 8], [536870912, 1], [268435456, 0], [-1, null], [0, null]]
+	for case in memory_cases:
+		var got = Sdk.device_details({"memory_bytes": case[0]}).system.get("memory_gb")
+		_check(got == case[1], "device_details: %s bytes gave memory_gb %s, not %s" % [case[0], got, case[1]])
+	# Headless or web: empty strings, 0 and -1 are left out, and so are the empty objects.
+	var empty: Dictionary = Sdk.device_details({
+		"screen_width": 0, "screen_height": 0, "os_version": "   ", "gpu": "", "cpu": "",
+		"cpu_cores": 0, "memory_bytes": -1,
+	})
+	_check(empty.screen.is_empty() and empty.system.is_empty(), "device_details: empty values were sent: %s" % [empty])
+	var half: Dictionary = Sdk.device_details({"screen_width": 1920, "screen_height": 0, "cpu_cores": 2000, "gpu": 3})
+	_check(half.screen.is_empty() and half.system.is_empty(), "device_details: out of range values were sent: %s" % [half])
+	# Every event has the same values; read once in init().
+	_fresh()
+	var sdk = load("res://fixture_sdk.gd").new()
+	add_child(sdk)
+	sdk.init(_fixture_options(OFFLINE_ENDPOINT, {"flush_at": 50}))
+	sdk.track("device_event")
+	sdk.device = {"gpu": "Changed", "screen_width": 800, "screen_height": 600}
+	sdk.track("device_event_2")
+	var expected_screen := {"width": 1920, "height": 1080}
+	var expected_system := {"os_version": "10.0.22631", "gpu": "NVIDIA GeForce RTX 3060", "cpu": "AMD Ryzen 5 5600X 6-Core Processor", "cpu_cores": 12, "memory_gb": 16}
+	_check(sdk._queue.size() >= 2, "device_details: no events")
+	for entry in sdk._queue:
+		var context: Dictionary = entry.event.context
+		_check(context.get("screen") == expected_screen, "device_details: %s has screen %s" % [entry.event.get("event", entry.event.type), context.get("screen")])
+		_check(context.get("system") == expected_system, "device_details: %s has system %s" % [entry.event.get("event", entry.event.type), context.get("system")])
+	var first = _last_named(sdk, "device_event")
+	if first != null:
+		first.context.screen["width"] = 1
+	_check(sdk._context().screen.width == 1920, "device_details: an event shares the screen object with the SDK")
+	result["device_context"] = sdk._context()
+	_stop(sdk)
+	sdk.queue_free()
+	# A device with nothing known: no screen and no system keys.
+	_fresh()
+	var bare = load("res://fixture_sdk.gd").new()
+	bare.device = {"screen_width": 0, "screen_height": 0, "os_version": "", "gpu": "", "cpu": "", "cpu_cores": 0, "memory_bytes": -1}
+	add_child(bare)
+	bare.init(_fixture_options(OFFLINE_ENDPOINT, {"flush_at": 50}))
+	bare.track("bare_event")
+	var sent = _last_named(bare, "bare_event")
+	var bare_context: Dictionary = sent.context if sent != null else {"screen": "no event"}
+	_check(not bare_context.has("screen") and not bare_context.has("system"), "device_details: empty objects were sent: %s" % [bare_context])
+	_stop(bare)
+	bare.queue_free()
+	# The real engine read must not fail (headless here: some values are empty).
+	var engine_sdk = Sdk.new()
+	var real: Dictionary = Sdk.device_details(engine_sdk._read_device())
+	engine_sdk.free()
+	_check(typeof(real.get("screen")) == TYPE_DICTIONARY and typeof(real.get("system")) == TYPE_DICTIONARY, "device_details: the engine read failed")
+	result["device_real"] = real
+	_fresh()
