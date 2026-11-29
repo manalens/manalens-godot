@@ -36,9 +36,8 @@ func _crash_log_path(_started_at: float) -> String:
 
 ## Fixed device details (sdks/SPEC.md "Device details"), as the Unity tests.
 var device := {
-	"screen_width": 1920, "screen_height": 1080, "os_version": "10.0.22631",
-	"gpu": "NVIDIA GeForce RTX 3060", "cpu": "AMD Ryzen 5 5600X 6-Core Processor",
-	"cpu_cores": 12, "memory_bytes": 17179869184,
+	"screen_width": 1920, "screen_height": 1080, "os_name": "Windows", "os_version": "10.0.22631",
+	"gpu": "NVIDIA GeForce RTX 3060", "cpu_cores": 12, "memory_bytes": 17179869184,
 }
 
 
