@@ -41,7 +41,7 @@ signal send_failed(status: int, dropped: int)
 signal steam_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
-const LIBRARY_VERSION := "0.10.0"
+const LIBRARY_VERSION := "0.11.0"
 const CONFIG_PATH := "user://manalens.cfg"
 const QUEUE_PATH := "user://manalens_queue.json"
 ## The hang that the watchdog thread saw while the main thread was stuck
@@ -191,6 +191,10 @@ var _initialized := false
 ## true on a server build without track_server_builds: no automatic client events.
 var _server_quiet := false
 var _device := ""  # context.app.device: "steam_deck" when Steam sets SteamDeck=1; read once in init()
+## context.screen and context.system (P-2893): coarse device details, read
+## once in init(). Unknown values are left out; an empty object is left out.
+var _screen := {}
+var _system := {}
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true when init() ran with enabled = false: every call is a no-op.
@@ -332,6 +336,9 @@ func init(options: Dictionary = {}) -> void:
 	_initialized = true
 	# Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). platform does not change.
 	_device = "steam_deck" if OS.get_environment("SteamDeck") == "1" else ""
+	var details := device_details(_read_device())
+	_screen = details.screen
+	_system = details.system
 	_server_quiet = is_server_build() and not bool(_options.track_server_builds)
 	if _server_quiet:
 		print("Manalens: server build (dedicated_server or headless); no game_open, session or game_crash events. Set track_server_builds to send them")
@@ -1346,7 +1353,147 @@ func _context() -> Dictionary:
 	var offset := int(Time.get_time_zone_from_system().get("bias", 9999))
 	if offset >= -720 and offset <= 840:
 		context["utc_offset"] = offset
+	if not _screen.is_empty():
+		context["screen"] = _screen.duplicate()
+	if not _system.is_empty():
+		context["system"] = _system.duplicate()
 	return context
+
+
+## The raw device values from the engine. Headless and web builds give empty
+## strings or 0 for some of them; device_details() leaves those out. The
+## fixture SDK overrides this with fixed values.
+func _read_device() -> Dictionary:
+	var size := Vector2i.ZERO
+	if DisplayServer.get_name() != "headless":
+		size = DisplayServer.screen_get_size(DisplayServer.get_primary_screen())
+	var memory = OS.get_memory_info().get("physical", -1)
+	return {
+		"screen_width": size.x,
+		"screen_height": size.y,
+		"os_name": OS.get_name(),
+		"os_version": OS.get_version(),
+		"gpu": RenderingServer.get_video_adapter_name(),
+		"cpu_cores": OS.get_processor_count(),
+		"memory_bytes": int(memory) if typeof(memory) in [TYPE_INT, TYPE_FLOAT] else -1,
+	}
+
+
+## The bands of logical processors and of memory in GB (sdks/SPEC.md
+## "Device details"). The SDK sends the largest band that is not more than
+## the value.
+const CPU_CORES_BANDS := [1, 4, 6, 8, 12, 16]
+const MEMORY_GB_BANDS := [1, 4, 8, 12, 16, 24, 32, 64]
+
+
+## Cleans raw device values into {"screen": {...}, "system": {...}}. The
+## values are coarse so that they cannot help to fingerprint a player:
+## os_version is the major version only (major_os_version), the gpu name is
+## trimmed and cut to 128 characters, cpu_cores and memory_gb are bands
+## (memory: physical bytes / 1024^3, rounded, then the band). Screen sizes 1
+## to 100000. No CPU name. Any other value is left out.
+static func device_details(raw: Dictionary) -> Dictionary:
+	var screen := {}
+	var width := _int_in(raw.get("screen_width"), 1, 100000)
+	var height := _int_in(raw.get("screen_height"), 1, 100000)
+	if width > 0 and height > 0:
+		screen["width"] = width
+		screen["height"] = height
+	var system := {}
+	var os_name = raw.get("os_name", "")
+	var os_version = raw.get("os_version", "")
+	if typeof(os_name) in [TYPE_STRING, TYPE_STRING_NAME] and typeof(os_version) in [TYPE_STRING, TYPE_STRING_NAME]:
+		var major := major_os_version(String(os_name), String(os_version))
+		if major != "":
+			system["os_version"] = major
+	var gpu = raw.get("gpu")
+	if typeof(gpu) == TYPE_STRING or typeof(gpu) == TYPE_STRING_NAME:
+		var text := _no_controls(String(gpu)).strip_edges().left(128).strip_edges()
+		if text != "":
+			system["gpu"] = text
+	var cores := cpu_cores_band(_int_in(raw.get("cpu_cores"), 1, 1 << 30))
+	if cores > 0:
+		system["cpu_cores"] = cores
+	var bytes = raw.get("memory_bytes")
+	if (typeof(bytes) == TYPE_INT or typeof(bytes) == TYPE_FLOAT) and bytes > 0:
+		var memory := memory_gb_band(float(bytes) / 1073741824.0)
+		if memory > 0:
+			system["memory_gb"] = memory
+	return {"screen": screen, "system": system}
+
+
+## The major OS version (sdks/SPEC.md "Device details") from OS.get_name()
+## and OS.get_version(), or "" when the version does not give a match.
+## Windows: a build (the third number, "10.0.22631") of 22000 or more is
+## "11", else the first number. macOS: the first number, or the first two
+## when the first is 10 ("10.15"). Linux: the first two numbers of the
+## kernel ("6.5.0-41-generic" is "6.5"). Others: the first number.
+static func major_os_version(os_name: String, version: String) -> String:
+	var found := RegEx.create_from_string("^\\d+(?:\\.\\d+)*").search(version.strip_edges())
+	if found == null:
+		return ""
+	var parts := found.get_string().split(".")
+	var major := ""
+	match os_name:
+		"Windows":
+			major = "11" if parts.size() >= 3 and parts[2].length() <= 9 and int(parts[2]) >= 22000 else parts[0]
+		"macOS":
+			major = parts[0] + "." + parts[1] if parts[0] == "10" and parts.size() >= 2 else parts[0]
+		"Linux":
+			major = parts[0] + "." + parts[1] if parts.size() >= 2 else ""
+		_:
+			major = parts[0]
+	if RegEx.create_from_string("^[0-9]{1,5}(\\.[0-9]{1,3})?$").search(major) == null:
+		return ""
+	return major
+
+
+## The band of logical processors: the largest of 1, 4, 6, 8, 12, 16 that is
+## not more than count. 0: unknown.
+static func cpu_cores_band(count: int) -> int:
+	return _band(count, CPU_CORES_BANDS)
+
+
+## The band of memory: gb rounded to the nearest GB, then the largest of 1,
+## 4, 8, 12, 16, 24, 32, 64 that is not more than it. 0: unknown (also when it
+## rounds to 0).
+static func memory_gb_band(gb: float) -> int:
+	if is_nan(gb) or gb <= 0.0:
+		return 0
+	var rounded := roundf(gb)
+	if rounded >= 64.0:
+		return 64
+	return _band(int(rounded), MEMORY_GB_BANDS)
+
+
+static func _band(value: int, bands: Array) -> int:
+	if value < 1:
+		return 0
+	var band: int = bands[0]
+	for b in bands:
+		if b <= value:
+			band = b
+	return band
+
+
+## Control characters (below U+0020, and U+007F to U+009F) become spaces.
+static func _no_controls(text: String) -> String:
+	var out := ""
+	for index in text.length():
+		var code := text.unicode_at(index)
+		out += " " if code < 32 or (code >= 127 and code <= 159) else text[index]
+	return out
+
+
+## value as an int when it is a whole number from low to high, else -1.
+static func _int_in(value, low: int, high: int) -> int:
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return -1
+	if typeof(value) == TYPE_FLOAT and (is_nan(value) or value != floor(value)):
+		return -1
+	if value < low or value > high:
+		return -1
+	return int(value)
 
 
 ## Queues an event after before_send. Returns false when before_send dropped it.
