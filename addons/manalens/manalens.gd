@@ -1371,7 +1371,7 @@ func _read_device() -> Dictionary:
 	return {
 		"screen_width": size.x,
 		"screen_height": size.y,
-		"os_version": OS.get_version(),
+		"os_version": linux_kernel_version(OS.get_version()) if OS.get_name() == "Linux" else OS.get_version(),
 		"gpu": RenderingServer.get_video_adapter_name(),
 		"cpu": OS.get_processor_name(),
 		"cpu_cores": OS.get_processor_count(),
@@ -1395,7 +1395,7 @@ static func device_details(raw: Dictionary) -> Dictionary:
 	for key in [["os_version", 64], ["gpu", 128], ["cpu", 128]]:
 		var value = raw.get(key[0])
 		if typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME:
-			var text := String(value).strip_edges().left(key[1]).strip_edges()
+			var text := _no_controls(String(value)).strip_edges().left(key[1]).strip_edges()
 			if text != "":
 				system[key[0]] = text
 	var cores := _int_in(raw.get("cpu_cores"), 1, 1024)
@@ -1404,9 +1404,33 @@ static func device_details(raw: Dictionary) -> Dictionary:
 	var bytes = raw.get("memory_bytes")
 	if (typeof(bytes) == TYPE_INT or typeof(bytes) == TYPE_FLOAT) and bytes > 0:
 		var gb := int(round(float(bytes) / 1073741824.0))
-		if gb <= 65536:
+		# Under 0.5 GB rounds to 0, and 0 means unknown: left out.
+		if gb >= 1 and gb <= 65536:
 			system["memory_gb"] = gb
 	return {"screen": screen, "system": system}
+
+
+## On Linux, OS.get_version() is the kernel release (for example
+## "6.5.0-35-generic"). Send only its version number, major.minor ("6.5"),
+## as the Unity SDK does. Another text gives "".
+static func linux_kernel_version(release: String) -> String:
+	var regex := RegEx.create_from_string("^\\s*(\\d+)(?:\\.(\\d+))?")
+	var found := regex.search(release)
+	if found == null:
+		return ""
+	var version := found.get_string(1)
+	if found.get_string(2) != "":
+		version += "." + found.get_string(2)
+	return version
+
+
+## Control characters (below U+0020, and U+007F to U+009F) become spaces.
+static func _no_controls(text: String) -> String:
+	var out := ""
+	for index in text.length():
+		var code := text.unicode_at(index)
+		out += " " if code < 32 or (code >= 127 and code <= 159) else text[index]
+	return out
 
 
 ## value as an int when it is a whole number from low to high, else -1.

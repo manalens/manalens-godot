@@ -1969,10 +1969,17 @@ func _device_details_mode(result: Dictionary) -> void:
 	_check(String(long.system.get("os_version", "")).length() == 64, "device_details: os_version is not cut to 64")
 	_check(String(long.system.get("gpu", "")).length() == 128, "device_details: gpu is not cut to 128")
 	_check(String(long.system.get("cpu", "")).length() == 128, "device_details: cpu is not cut to 128")
-	var memory_cases := [[16642998272, 16], [8053063680, 8], [536870912, 1], [268435456, 0], [-1, null], [0, null]]
+	var memory_cases := [[16642998272, 16], [8053063680, 8], [536870912, 1], [536870911, null], [268435456, null], [-1, null], [0, null]]
 	for case in memory_cases:
 		var got = Sdk.device_details({"memory_bytes": case[0]}).system.get("memory_gb")
 		_check(got == case[1], "device_details: %s bytes gave memory_gb %s, not %s" % [case[0], got, case[1]])
+	# Control characters become spaces, then trim and cut.
+	var controls: Dictionary = Sdk.device_details({"gpu": "\tNVIDIA\nGeForce\u0007RTX\u007f3060\r\n", "cpu": "\u0001\u0002"})
+	_check(controls.system.get("gpu") == "NVIDIA GeForce RTX 3060", "device_details: control characters gave gpu %s" % [controls.system.get("gpu")])
+	_check(not controls.system.has("cpu"), "device_details: a cpu of control characters was sent")
+	# Linux: the kernel version number only.
+	for case in [["6.5.0-35-generic", "6.5"], ["6.8.12-valve2-1-neptune", "6.8"], ["5", "5"], ["Linux", ""], ["", ""]]:
+		_check(Sdk.linux_kernel_version(case[0]) == case[1], "device_details: kernel %s gave %s, not %s" % [case[0], Sdk.linux_kernel_version(case[0]), case[1]])
 	# Headless or web: empty strings, 0 and -1 are left out, and so are the empty objects.
 	var empty: Dictionary = Sdk.device_details({
 		"screen_width": 0, "screen_height": 0, "os_version": "   ", "gpu": "", "cpu": "",
@@ -2003,6 +2010,24 @@ func _device_details_mode(result: Dictionary) -> void:
 	result["device_context"] = sdk._context()
 	_stop(sdk)
 	sdk.queue_free()
+	# before_send can read screen and system but cannot change them.
+	_fresh()
+	var guarded = load("res://fixture_sdk.gd").new()
+	add_child(guarded)
+	guarded.init(_fixture_options(OFFLINE_ENDPOINT, {"flush_at": 50}))
+	var seen := []
+	guarded.set_before_send(func(event: Dictionary):
+		seen.append(event.context.get("system", {}).get("gpu", ""))
+		event.context["screen"] = {"width": 1, "height": 1}
+		event.context.system["gpu"] = "Changed"
+		event.context.erase("system")
+		return event)
+	guarded.track("guarded_event")
+	var kept = _last_named(guarded, "guarded_event")
+	_check(seen.has("NVIDIA GeForce RTX 3060"), "device_details: before_send did not see context.system")
+	_check(kept != null and kept.context.get("screen") == expected_screen and kept.context.get("system") == expected_system, "device_details: before_send changed screen or system: %s" % [kept.context if kept != null else "no event"])
+	_stop(guarded)
+	guarded.queue_free()
 	# A device with nothing known: no screen and no system keys.
 	_fresh()
 	var bare = load("res://fixture_sdk.gd").new()
