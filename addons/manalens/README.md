@@ -9,6 +9,10 @@ It sends events to the Manalens collector (`POST /v0/events`) with your project'
 1. Copy `addons/manalens` into your project's `addons/` folder.
 2. Open **Project > Project Settings > Plugins** and enable **Manalens**. This adds the `Manalens` autoload.
 
+## Try it
+
+Open `addons/manalens/samples/playground.tscn` and run it (F6). Set your Publishable key and the endpoint in **Project > Project Settings > Manalens > General** first. Each button sends one event, and the events show in the Manalens app within seconds.
+
 ## Use
 
 ```gdscript

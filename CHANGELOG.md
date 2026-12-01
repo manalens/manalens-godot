@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Sample scene (P-2819): `addons/manalens/samples/playground.tscn` has buttons that track an event, track an error, identify a player, set traits, reset, and send the queue, and it shows the anonymous ID, the session, and the queue size. Set the Publishable key and the endpoint in Project Settings > Manalens, then run the scene. The SDK itself does not change.
+
 ## 0.11.0 (2026-11-29)
 
 - Device details (P-2893): every event has `context.screen` `{width, height}` (the primary screen in pixels) and `context.system` `{os_version, gpu, cpu_cores, memory_gb}`. The values are coarse, so they cannot help to fingerprint a player. `os_version` is the major OS version only, from `OS.get_version()`: `11` or `10` on Windows (a build of 22000 or more is `11`), `14` on macOS (`10.15` for macOS 10), `6.5` on Linux (the first two numbers of the kernel), the first number on other platforms. `gpu` is `RenderingServer.get_video_adapter_name()` (control characters become spaces, then trimmed and cut to 128 characters). `cpu_cores` is the band of `OS.get_processor_count()` (`1`, `4`, `6`, `8`, `12`, or `16`), and `memory_gb` is the band of `OS.get_memory_info()["physical"]` rounded to GB (`1`, `4`, `8`, `12`, `16`, `24`, `32`, or `64`): the largest band that is not more than the value. The screen is `DisplayServer.screen_get_size()`. The SDK reads them once in `init()`. A value that the engine does not give (an empty string or 0, as in a headless or web build), memory that rounds to 0 GB, and a version that does not match are left out, and an empty object is left out. `before_send` can read `screen` and `system` but cannot change them. No CPU name, no exact core count, no exact memory, no OS build, no serial numbers, no device IDs, no driver versions. New static functions: `major_os_version()`, `cpu_cores_band()`, and `memory_gb_band()`. Needs a collector that accepts `context.screen` and `context.system`.
