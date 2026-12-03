@@ -175,11 +175,11 @@ func _link(_run_id: String, result: Dictionary) -> void:
 	var after := int(Time.get_unix_time_from_system())
 	result["plain"] = plain
 	result["query"] = query
-	var prefix := url + "?mn_handoff=" + id + "."
+	var prefix := url + "?mana_handoff=" + id + "."
 	_check(plain.begins_with(prefix), "plain link: %s" % plain)
 	var at := int(plain.trim_prefix(prefix))
 	_check(at >= before and at <= after, "handoff time %d is not now" % at)
-	_check(query.begins_with("https://example.com/wiki?page=2&mn_handoff=" + id + ".") and query.ends_with("#boss"), "query link: %s" % query)
+	_check(query.begins_with("https://example.com/wiki?page=2&mana_handoff=" + id + ".") and query.ends_with("#boss"), "query link: %s" % query)
 	sdk.reset()
 	_check(not sdk.get_handoff_url(url).contains(id), "get_handoff_url kept the old ID after reset()")
 	await sdk.shutdown()
