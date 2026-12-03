@@ -112,6 +112,14 @@ const MAX_STRING := 1024
 ## UTF-8 bytes of JSON (P-2700). The SDK drops the extra keys with a warning.
 const MAX_PROPERTY_KEYS := 50
 const MAX_PROPERTY_BYTES := 8 * 1024
+## Android Play Install Referrer (P-3032): the singleton of the SDK's Android
+## plugin (addons/manalens/android), its signal, and the answer codes
+## (InstallReferrerClient.InstallReferrerResponse).
+const INSTALL_REFERRER_SINGLETON := "ManalensInstallReferrer"
+const INSTALL_REFERRER_SIGNAL := "install_referrer"
+const INSTALL_REFERRER_OK := 0
+const INSTALL_REFERRER_FEATURE_NOT_SUPPORTED := 2
+const INSTALL_REFERRER_DEVELOPER_ERROR := 3
 ## Identity handoff (P-2523): the URL parameter that the web SDK reads.
 const HANDOFF_PARAM := "mana_handoff"
 
@@ -197,6 +205,8 @@ var _device := ""  # context.app.device: "steam_deck" when Steam sets SteamDeck=
 var _screen := {}
 var _system := {}
 var _engine_version := ""
+var _install_referrer_asked := false  # asked Play in this launch
+var _install_referrer_plugin: Object = null  # the plugin that the SDK waits for
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true when init() ran with enabled = false: every call is a no-op.
@@ -1055,6 +1065,7 @@ func _start_identity() -> void:
 	# Next frame: an identify() that the game calls right after init() wins.
 	_try_auto_identify.call_deferred()
 	_try_steam_link.call_deferred()
+	_try_install_referrer()
 	flush()
 
 
@@ -1078,6 +1089,88 @@ func _try_auto_identify() -> void:
 		return  # Try again on the next tick: the game may start Steam later.
 	_auto_identify_tries = 0
 	_identify(steam_user_id(String(_options.publishable_key), steam_id), {"storefront": "steam"}, "steam")
+
+
+## Android (P-3032): ask Google Play for the install referrer once per
+## install and send one install_referrer track event. Only after consent, on
+## a build for Play (storefront play, or no storefront), once per launch, and
+## only when the SDK's Android plugin is in the build (Use Gradle Build). The
+## answer is asynchronous: _on_install_referrer(). The SDK state file keeps
+## whether it was sent, or whether Play can never answer.
+func _try_install_referrer() -> void:
+	if _install_referrer_asked or not _identity_active or _server_quiet:
+		return
+	var storefront := String(_options.storefront)
+	if storefront != "" and storefront != "play":
+		return
+	if String(_cfg.get_value("install_referrer", "state", "")) != "":
+		return  # "sent" or "unsupported": never ask again.
+	var plugin := _install_referrer_source()
+	# No has_method() check: a JNI singleton may not report its Java methods.
+	if plugin == null or not plugin.has_signal(INSTALL_REFERRER_SIGNAL):
+		return  # Not Android, or a build without the plugin: skip silently.
+	_install_referrer_asked = true
+	_install_referrer_plugin = plugin
+	if not plugin.is_connected(INSTALL_REFERRER_SIGNAL, _on_install_referrer):
+		plugin.connect(INSTALL_REFERRER_SIGNAL, _on_install_referrer)
+	plugin.call("getInstallReferrer")
+
+
+## The plugin singleton on Android, or null. Tests replace it with a fake.
+func _install_referrer_source() -> Object:
+	if OS.get_name() != "Android" or not Engine.has_singleton(INSTALL_REFERRER_SINGLETON):
+		return null
+	return Engine.get_singleton(INSTALL_REFERRER_SINGLETON)
+
+
+## The plugin's answer: code (InstallReferrerResponse), the referrer, and the
+## click and install begin times in unix seconds (text or int; 0 when Play
+## has none). OK: send the event and remember it. FEATURE_NOT_SUPPORTED and
+## DEVELOPER_ERROR: remember it and never ask again. Any other code
+## (SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED): ask again on the next launch.
+func _on_install_referrer(code, referrer = "", click_s = 0, install_begin_s = 0) -> void:
+	if _install_referrer_plugin != null and is_instance_valid(_install_referrer_plugin) and _install_referrer_plugin.is_connected(INSTALL_REFERRER_SIGNAL, _on_install_referrer):
+		_install_referrer_plugin.disconnect(INSTALL_REFERRER_SIGNAL, _on_install_referrer)
+	_install_referrer_plugin = null
+	if _disabled or not _identity_active or not _identity_allowed():
+		return  # Consent was withdrawn while Play answered: ask on a later launch.
+	var answer := int(code) if typeof(code) in [TYPE_INT, TYPE_FLOAT] else -999
+	if answer == INSTALL_REFERRER_FEATURE_NOT_SUPPORTED or answer == INSTALL_REFERRER_DEVELOPER_ERROR:
+		_cfg.set_value("install_referrer", "state", "unsupported")
+		_cfg.set_value("install_referrer", "code", answer)
+		_save_cfg()
+		return
+	if answer != INSTALL_REFERRER_OK:
+		if _options.debug:
+			print("Manalens: Play gave no install referrer (code %d); asking again on the next launch" % answer)
+		return
+	var properties := {}
+	var text := _no_controls(String(referrer) if typeof(referrer) in [TYPE_STRING, TYPE_STRING_NAME] else "").strip_edges().left(MAX_STRING)
+	if text != "":
+		properties["referrer"] = text
+	var click := _unix_seconds(click_s)
+	if click > 0:
+		properties["referrer_click_s"] = click
+	var begin := _unix_seconds(install_begin_s)
+	if begin > 0:
+		properties["install_begin_s"] = begin
+	_touch()
+	_enqueue(_build("track", "install_referrer", properties))
+	_cfg.set_value("install_referrer", "state", "sent")
+	_save_cfg()
+	_save_queue()  # The state says sent: keep the event on disk at once.
+	flush()
+
+
+## Unix seconds from an int, a float or decimal text; 0 when it is not one.
+static func _unix_seconds(value) -> int:
+	if typeof(value) == TYPE_INT:
+		return maxi(value, 0)
+	if typeof(value) == TYPE_FLOAT and is_finite(value):
+		return maxi(int(value), 0)
+	if (typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME) and String(value).strip_edges().is_valid_int():
+		return maxi(String(value).strip_edges().to_int(), 0)
+	return 0
 
 
 ## The SteamID64 of the signed-in Steam user as text, or "" when the GodotSteam

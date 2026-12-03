@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manifest of manalens-install-referrer.aar. Godot 4.2+ loads a "v2"
+     Android plugin from this meta-data. The singleton name
+     ManalensInstallReferrer is what addons/manalens/manalens.gd looks up. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.manalens.godot">
+
+    <uses-sdk android:minSdkVersion="21" />
+
+    <application>
+        <meta-data
+            android:name="org.godotengine.plugin.v2.ManalensInstallReferrer"
+            android:value="dev.manalens.godot.ManalensInstallReferrer" />
+    </application>
+
+</manifest>

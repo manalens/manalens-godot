@@ -92,6 +92,15 @@ A web export runs in a browser, so its requests carry an `Origin` header. The co
 
 itch.io serves HTML5 builds from `html.itch.zone` and `html-classic.itch.zone`. A new project lists `*.itch.zone`, so an itch.io build works with no change. If you removed it, add `*.itch.zone` again (or click **Restore default**). For another portal, add its host (for example `*.crazygames.com`). A page on any other host gets 403. See [Allowed origins](https://docs.manalens.dev/sdks/app-events#allowed-origins).
 
+## Android install referrer
+
+On Android, the SDK reads the Google Play Install Referrer once per install and sends one `install_referrer` track event with `referrer` (the Play referrer string, for example `utm_source=google-play&utm_medium=organic`, at most 1024 characters), `referrer_click_s`, and `install_begin_s` (unix seconds; left out when Play gives 0). Manalens reads the `utm_` parameters and `gclid` from `referrer`.
+
+- It needs the addon's Android plugin in the build: turn on **Use Gradle Build** in the Android export preset. With the Manalens plugin enabled, the export adds `addons/manalens/android/manalens-install-referrer.aar` and the `com.android.installreferrer:installreferrer:2.2` library. Without Gradle builds, the plugin is not in the APK and the SDK skips the referrer with no error.
+- The SDK asks once at `init()` when the storefront is `play` or not set, and after consent (with `consent_required`, after `set_consent(true)`). The answer comes later; the event goes out then.
+- `manalens.cfg` remembers a sent event, and also when Play says that the feature is not supported (or a developer error): the SDK never asks again. When the Play service is unavailable or gives no answer, the SDK asks again at the next launch.
+- No advertising ID, no runtime permission, and no prompt. The Play library adds the install-time permission `com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE` to the manifest, which the player does not see.
+
 ## Test
 
 `test_project` in the [manalens-godot](https://github.com/manalens/manalens-godot) repo is a headless test project (the addon folder is a symlink). [CONTRIBUTING.md](https://github.com/manalens/manalens-godot/blob/main/CONTRIBUTING.md) says how to run the tests and make a release.

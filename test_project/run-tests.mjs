@@ -46,6 +46,7 @@ const OFFLINE_MODES = [
   ['device_details', 'context.screen, context.system and context.app.engine_version: exact values read once at init, the OS version rules, the mappings, unknown values and empty objects left out'],
   ['steam_deck', 'SteamDeck=1: context.app.device is steam_deck, platform unchanged; without it the key is absent', { SteamDeck: '1' }],
   ['store_app_id', 'context.app.store_app_id: the option wins, else the Steam App ID (also when Steam starts later); only 1 to 10 digits'],
+  ['install_referrer', 'Android Play Install Referrer with a fake plugin: one install_referrer event, OK remembered, retry after unavailable or no answer, never after not supported, storefronts, consent'],
 ];
 
 // Each run gets this environment: without SteamDeck, so a run on a Steam Deck

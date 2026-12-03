@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id or device_details
+##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details or install_referrer
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -721,6 +721,7 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"steam_deck": _steam_deck_mode(result)
 		"store_app_id": _store_app_id_mode(result)
 		"device_details": _device_details_mode(result)
+		"install_referrer": await _install_referrer_mode(result)
 		_: _failures.append("unknown mode %s" % mode)
 
 
@@ -2114,3 +2115,154 @@ func _device_details_mode(result: Dictionary) -> void:
 		_check(String(real.system.get("os_version", "")).count(".") >= 1, "device_details: Linux os_version is not the kernel: %s" % real.system.get("os_version"))
 	result["device_real"] = real
 	_fresh()
+
+
+## install_referrer (P-3032): on Android the SDK asks the Play Install
+## Referrer plugin once per install and sends one install_referrer event. A
+## fake plugin stands in for the Android singleton; each SDK here is one
+## launch on the same state file. Needs no network.
+func _install_referrer_mode(result: Dictionary) -> void:
+	# 1. OK: one event with the three properties; the state says sent; the next
+	# launch does not ask.
+	_fresh()
+	var ok = await _referrer_launch({}, [[0, "utm_source=google-play&utm_medium=organic", "1700000000", "1700000060"]])
+	var sent = ok[1]
+	_check(ok[0] == 1, "install_referrer: asked Play %d times, not once" % ok[0])
+	_check(sent.size() == 1, "install_referrer: %d events after OK, not 1" % sent.size())
+	if sent.size() == 1:
+		_check(sent[0].properties == {"referrer": "utm_source=google-play&utm_medium=organic", "referrer_click_s": 1700000000, "install_begin_s": 1700000060}, "install_referrer: properties %s" % [sent[0].properties])
+		_check(sent[0].type == "track" and sent[0].has("session_id"), "install_referrer: not a track event in the session: %s" % [sent[0]])
+		result["install_referrer_event"] = sent[0].properties
+	_check(_referrer_state() == "sent", "install_referrer: the state is %s after OK, not sent" % _referrer_state())
+	var again = await _referrer_launch({}, [[0, "utm_source=other", "1", "2"]])
+	_check(again[0] == 0 and again[1].is_empty(), "install_referrer: the next launch asked again (%d) or sent %d events" % [again[0], again[1].size()])
+
+	# 2. OK with times of 0 (also as numbers): the times are left out; a long
+	# referrer is cut to 1024 characters.
+	_fresh()
+	var zeros = await _referrer_launch({}, [[0, "x".repeat(2000), 0, "0"]])
+	_check(zeros[1].size() == 1 and zeros[1][0].properties.keys() == ["referrer"] and String(zeros[1][0].properties.referrer).length() == 1024, "install_referrer: zero times or a long referrer: %s" % [zeros[1]])
+	_fresh()
+	var empty = await _referrer_launch({}, [[0, "", "0", "0"]])
+	_check(empty[1].size() == 1 and empty[1][0].properties == {}, "install_referrer: an empty referrer: %s" % [empty[1]])
+
+	# 3. SERVICE_UNAVAILABLE (1), SERVICE_DISCONNECTED (-1), another code (4), and
+	# no answer: no event, nothing remembered, the next launch asks again.
+	for answers in [[[1, "", "0", "0"]], [[-1, "", "0", "0"]], [[4, "", "0", "0"]], []]:
+		_fresh()
+		var retry = await _referrer_launch({}, answers)
+		_check(retry[0] == 1 and retry[1].is_empty() and _referrer_state() == "", "install_referrer: %s sent %d events or remembered %s" % [answers, retry[1].size(), _referrer_state()])
+		var next = await _referrer_launch({}, [[0, "utm_source=later", "0", "5"]])
+		_check(next[0] == 1 and next[1].size() == 1 and _referrer_state() == "sent", "install_referrer: after %s the next launch did not ask and send" % [answers])
+
+	# 4. FEATURE_NOT_SUPPORTED (2) and DEVELOPER_ERROR (3): remembered, never asked again.
+	for code in [2, 3]:
+		_fresh()
+		var never = await _referrer_launch({}, [[code, "", "0", "0"]])
+		_check(never[1].is_empty() and _referrer_state() == "unsupported", "install_referrer: code %d sent %d events or remembered %s" % [code, never[1].size(), _referrer_state()])
+		var later = await _referrer_launch({}, [[0, "utm_source=x", "0", "0"]])
+		_check(later[0] == 0 and later[1].is_empty(), "install_referrer: code %d was asked again" % code)
+
+	# 5. Storefronts: play and none ask; another store does not.
+	for storefront in ["play", "", "steam", "itch", "other"]:
+		_fresh()
+		var store = await _referrer_launch({"storefront": storefront}, [[0, "utm_source=s", "0", "0"]])
+		var asks: bool = storefront == "play" or storefront == ""
+		_check(store[0] == (1 if asks else 0) and store[1].size() == (1 if asks else 0), "install_referrer: storefront '%s' asked %d times" % [storefront, store[0]])
+
+	# 6. Consent required and not given: no ask. After set_consent(true): one ask and the event.
+	_fresh()
+	var plugin = load("res://fake_referrer.gd").new()
+	plugin.answers = [[0, "utm_source=consent", "0", "0"]]
+	var sdk = _referrer_sdk(plugin, {"consent_required": true})
+	await get_tree().process_frame
+	_check(plugin.calls == 0, "install_referrer: asked before consent")
+	sdk.set_consent(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(plugin.calls == 1 and _referrer_events(sdk).size() == 1, "install_referrer: after consent asked %d times, %d events" % [plugin.calls, _referrer_events(sdk).size()])
+	_stop(sdk)
+	sdk.queue_free()
+	plugin.free()
+
+	# 7. Consent withdrawn before Play answers: no event, nothing remembered.
+	_fresh()
+	plugin = load("res://fake_referrer.gd").new()
+	plugin.answers = [[0, "utm_source=withdrawn", "0", "0"]]
+	sdk = _referrer_sdk(plugin, {})
+	sdk.set_consent(false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(plugin.calls == 1 and _referrer_events(sdk).is_empty() and _referrer_state() == "", "install_referrer: an answer after set_consent(false) was used")
+	_check(not plugin.is_connected("install_referrer", sdk._on_install_referrer), "install_referrer: still connected to the plugin after the answer")
+	_stop(sdk)
+	sdk.queue_free()
+	plugin.free()
+
+	# 8. Once per launch: a second set_consent(true) does not ask again.
+	_fresh()
+	plugin = load("res://fake_referrer.gd").new()
+	sdk = _referrer_sdk(plugin, {})
+	sdk.set_consent(true)
+	sdk._try_install_referrer()
+	await get_tree().process_frame
+	_check(plugin.calls == 1, "install_referrer: asked %d times in one launch" % plugin.calls)
+	_stop(sdk)
+	sdk.queue_free()
+	plugin.free()
+
+	# 9. A build without the plugin (null), and the real SDK on this desktop: no
+	# ask, no error, no event.
+	_fresh()
+	sdk = _referrer_sdk(null, {})
+	await get_tree().process_frame
+	_check(_referrer_events(sdk).is_empty() and _referrer_state() == "", "install_referrer: an event without the plugin")
+	_stop(sdk)
+	sdk.queue_free()
+	var real = load("res://addons/manalens/manalens.gd").new()
+	_check(real._install_referrer_source() == null, "install_referrer: a plugin on %s" % OS.get_name())
+	real.free()
+	_fresh()
+
+
+## One launch: the referrer SDK with a fake plugin that gives `answers`.
+## The events of earlier launches count as sent (no queue file); the state
+## file stays. Returns [the number of asks, the install_referrer events].
+func _referrer_launch(values: Dictionary, answers: Array) -> Array:
+	if FileAccess.file_exists("user://manalens_queue.json"):
+		DirAccess.remove_absolute("user://manalens_queue.json")
+	var plugin = load("res://fake_referrer.gd").new()
+	plugin.answers = answers.duplicate(true)
+	var sdk = _referrer_sdk(plugin, values)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var out := [plugin.calls, _referrer_events(sdk)]
+	_stop(sdk)
+	sdk.queue_free()
+	plugin.free()
+	return out
+
+
+func _referrer_sdk(plugin, values: Dictionary):
+	var sdk = load("res://referrer_sdk.gd").new()
+	sdk.plugin = plugin
+	add_child(sdk)
+	var options := {"flush_at": 50}
+	options.merge(values, true)
+	sdk.init(_fixture_options(OFFLINE_ENDPOINT, options))
+	return sdk
+
+
+func _referrer_events(sdk) -> Array:
+	var events := []
+	for entry in sdk._queue:
+		if entry.event.get("event", "") == "install_referrer":
+			events.append(entry.event)
+	return events
+
+
+func _referrer_state() -> String:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://manalens.cfg") != OK:
+		return ""
+	return String(cfg.get_value("install_referrer", "state", ""))
