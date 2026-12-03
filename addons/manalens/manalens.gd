@@ -112,8 +112,8 @@ const MAX_STRING := 1024
 ## UTF-8 bytes of JSON (P-2700). The SDK drops the extra keys with a warning.
 const MAX_PROPERTY_KEYS := 50
 const MAX_PROPERTY_BYTES := 8 * 1024
-## Identity handoff (P-2523): the URL parameter that the web SDK reads.
-const HANDOFF_PARAM := "mana_handoff"
+## Cross-domain tracking: the URL parameter that the web SDK reads.
+const CROSS_DOMAIN_PARAM := "mana_aid"
 
 var _options := {
 	## false: the SDK sends nothing, writes no files and keeps no ID. Use
@@ -821,17 +821,16 @@ func get_anonymous_id() -> String:
 	return _anonymous_id
 
 
-## Make a link to your website that keeps this player. The website joins the
-## browser to this player without identify():
+## Open your website from the game. The SDK adds `mana_aid=<anonymous ID>` to
+## the URL. The web SDK on your website links the browser to this game install
+## (an `alias` event), so reports count one player:
 ##
-##   OS.shell_open(Manalens.get_handoff_url("https://example.com/wiki"))
+##   OS.shell_open(Manalens.get_cross_domain_url("https://example.com/wiki"))
 ##
-## The SDK adds `mana_handoff=<anonymous ID>.<unix seconds>` to the URL. The
-## value holds the current time and the link works for 10 minutes, so call this
-## when the player clicks, not earlier. The website's Manalens SDK removes the
-## parameter from the address bar. Before consent (or before init, or without
-## an anonymous ID) the URL is returned unchanged.
-func get_handoff_url(url: String) -> String:
+## The query and the #fragment are kept, and a `mana_aid` that is already in
+## the URL is replaced. Before consent (or before init, after opt-out, or
+## without an anonymous ID) the URL is returned unchanged.
+func get_cross_domain_url(url: String) -> String:
 	if not _identity_active or _anonymous_id == "":
 		return url
 	var fragment := ""
@@ -839,10 +838,16 @@ func get_handoff_url(url: String) -> String:
 	if hash_at >= 0:
 		fragment = url.substr(hash_at)
 		url = url.substr(0, hash_at)
-	var separator := "&" if url.contains("?") else "?"
-	if url.ends_with("?") or url.ends_with("&"):
-		separator = ""
-	return "%s%s%s=%s.%d%s" % [url, separator, HANDOFF_PARAM, _anonymous_id, int(Time.get_unix_time_from_system()), fragment]
+	var base := url
+	var parts := PackedStringArray()
+	var query_at := url.find("?")
+	if query_at >= 0:
+		base = url.substr(0, query_at)
+		for part in url.substr(query_at + 1).split("&", false):
+			if part.split("=", true, 1)[0].uri_decode() != CROSS_DOMAIN_PARAM:
+				parts.append(part)
+	parts.append("%s=%s" % [CROSS_DOMAIN_PARAM, _anonymous_id.uri_encode()])
+	return "%s?%s%s" % [base, "&".join(parts), fragment]
 
 
 func get_session_id() -> String:

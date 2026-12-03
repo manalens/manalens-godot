@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, link, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id or device_details
+##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id or device_details
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -16,8 +16,8 @@ extends Node
 ## errors:   fresh state; track_error, before_send, the dedupe limit and an
 ##           engine error from push_error (Godot 4.5+ logger).
 ##
-## link:     get_handoff_url() before and after consent (handoff parameter, query and
-##           fragment kept); needs no network.
+## cross_domain: get_cross_domain_url() before and after consent (mana_aid added,
+##           query and fragment kept, an old mana_aid replaced); needs no network.
 ##
 ## session_age: a session that is 24 hours old ends and a new one starts; every
 ##           queued event has a session ID that is not the anonymous ID; the
@@ -83,7 +83,7 @@ func _ready() -> void:
 		"consent": await _consent(run_id, result)
 		"recovery": await _recovery(run_id, result)
 		"errors": await _errors(run_id, result)
-		"link": await _link(run_id, result)
+		"cross_domain": await _cross_domain(run_id, result)
 		"session_age": await _session_age(run_id, result)
 		"web_reload": await _web_reload(run_id, result)
 		"install_kill": _install_kill(result)
@@ -161,27 +161,34 @@ func _consent(run_id: String, result: Dictionary) -> void:
 	result["anonymous_id"] = sdk.get_anonymous_id()
 
 
-func _link(_run_id: String, result: Dictionary) -> void:
+func _cross_domain(_run_id: String, result: Dictionary) -> void:
 	_fresh()
 	var sdk = Manalens
 	sdk.init(_options(OFFLINE_ENDPOINT, true))
 	var url := "https://example.com/wiki"
-	_check(sdk.get_handoff_url(url) == url, "get_handoff_url added an ID before consent")
+	_check(sdk.get_cross_domain_url(url) == url, "get_cross_domain_url added an ID before consent")
 	sdk.set_consent(true)
 	var id: String = sdk.get_anonymous_id()
-	var before := int(Time.get_unix_time_from_system())
-	var plain: String = sdk.get_handoff_url(url)
-	var query: String = sdk.get_handoff_url("https://example.com/wiki?page=2#boss")
-	var after := int(Time.get_unix_time_from_system())
+	_check(id != "", "no anonymous ID after consent")
+	var aid := "mana_aid=" + id.uri_encode()
+	var plain: String = sdk.get_cross_domain_url(url)
+	var query: String = sdk.get_cross_domain_url("https://example.com/wiki?page=2")
+	var fragment: String = sdk.get_cross_domain_url("https://example.com/wiki#boss")
+	var both: String = sdk.get_cross_domain_url("https://example.com/wiki?page=2#boss")
+	var replaced: String = sdk.get_cross_domain_url("https://example.com/wiki?mana_aid=old&page=2#boss")
 	result["plain"] = plain
 	result["query"] = query
-	var prefix := url + "?mana_handoff=" + id + "."
-	_check(plain.begins_with(prefix), "plain link: %s" % plain)
-	var at := int(plain.trim_prefix(prefix))
-	_check(at >= before and at <= after, "handoff time %d is not now" % at)
-	_check(query.begins_with("https://example.com/wiki?page=2&mana_handoff=" + id + ".") and query.ends_with("#boss"), "query link: %s" % query)
+	result["fragment"] = fragment
+	result["replaced"] = replaced
+	_check(plain == url + "?" + aid, "plain link: %s" % plain)
+	_check(query == "https://example.com/wiki?page=2&" + aid, "query link: %s" % query)
+	_check(fragment == "https://example.com/wiki?" + aid + "#boss", "fragment link: %s" % fragment)
+	_check(both == "https://example.com/wiki?page=2&" + aid + "#boss", "query and fragment link: %s" % both)
+	_check(replaced == "https://example.com/wiki?page=2&" + aid + "#boss", "replaced link: %s" % replaced)
 	sdk.reset()
-	_check(not sdk.get_handoff_url(url).contains(id), "get_handoff_url kept the old ID after reset()")
+	_check(not sdk.get_cross_domain_url(url).contains(id), "get_cross_domain_url kept the old ID after reset()")
+	sdk.set_consent(false)
+	_check(sdk.get_cross_domain_url(url) == url, "get_cross_domain_url added an ID after opt-out")
 	await sdk.shutdown()
 
 
@@ -582,7 +589,7 @@ func _disabled(run_id: String, result: Dictionary) -> void:
 	var url := "https://example.com/wiki"
 	_check(sdk.get_anonymous_id() == "", "disabled: an anonymous ID was made")
 	_check(sdk.get_queue_size() == 0, "disabled: events were queued")
-	_check(sdk.get_handoff_url(url) == url, "disabled: get_handoff_url added an ID")
+	_check(sdk.get_cross_domain_url(url) == url, "disabled: get_cross_domain_url added an ID")
 	_check(not FileAccess.file_exists("user://manalens.cfg"), "disabled: the config file was written")
 	_check(not FileAccess.file_exists("user://manalens_queue.json"), "disabled: the queue file was written")
 
