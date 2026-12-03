@@ -16,8 +16,8 @@ extends Node
 ## errors:   fresh state; track_error, before_send, the dedupe limit and an
 ##           engine error from push_error (Godot 4.5+ logger).
 ##
-## cross_domain: get_cross_domain_url() before and after consent (mana_aid added,
-##           query and fragment kept, an old mana_aid replaced); needs no network.
+## cross_domain: get_cross_domain_url() before and after consent (mn_aid added,
+##           query and fragment kept, an old mn_aid replaced); needs no network.
 ##
 ## session_age: a session that is 24 hours old ends and a new one starts; every
 ##           queued event has a session ID that is not the anonymous ID; the
@@ -170,12 +170,12 @@ func _cross_domain(_run_id: String, result: Dictionary) -> void:
 	sdk.set_consent(true)
 	var id: String = sdk.get_anonymous_id()
 	_check(id != "", "no anonymous ID after consent")
-	var aid := "mana_aid=" + id.uri_encode()
+	var aid := "mn_aid=" + id.uri_encode()
 	var plain: String = sdk.get_cross_domain_url(url)
 	var query: String = sdk.get_cross_domain_url("https://example.com/wiki?page=2")
 	var fragment: String = sdk.get_cross_domain_url("https://example.com/wiki#boss")
 	var both: String = sdk.get_cross_domain_url("https://example.com/wiki?page=2#boss")
-	var replaced: String = sdk.get_cross_domain_url("https://example.com/wiki?mana_aid=old&page=2#boss")
+	var replaced: String = sdk.get_cross_domain_url("https://example.com/wiki?mn_aid=old&page=2#boss")
 	result["plain"] = plain
 	result["query"] = query
 	result["fragment"] = fragment

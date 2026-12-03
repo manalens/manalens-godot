@@ -113,7 +113,7 @@ const MAX_STRING := 1024
 const MAX_PROPERTY_KEYS := 50
 const MAX_PROPERTY_BYTES := 8 * 1024
 ## Cross-domain tracking: the URL parameter that the web SDK reads.
-const CROSS_DOMAIN_PARAM := "mana_aid"
+const CROSS_DOMAIN_PARAM := "mn_aid"
 
 var _options := {
 	## false: the SDK sends nothing, writes no files and keeps no ID. Use
@@ -821,13 +821,13 @@ func get_anonymous_id() -> String:
 	return _anonymous_id
 
 
-## Open your website from the game. The SDK adds `mana_aid=<anonymous ID>` to
+## Open your website from the game. The SDK adds `mn_aid=<anonymous ID>` to
 ## the URL. The web SDK on your website links the browser to this game install
 ## (an `alias` event), so reports count one player:
 ##
 ##   OS.shell_open(Manalens.get_cross_domain_url("https://example.com/wiki"))
 ##
-## The query and the #fragment are kept, and a `mana_aid` that is already in
+## The query and the #fragment are kept, and a `mn_aid` that is already in
 ## the URL is replaced. Before consent (or before init, after opt-out, or
 ## without an anonymous ID) the URL is returned unchanged.
 func get_cross_domain_url(url: String) -> String:

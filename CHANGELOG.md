@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Breaking: `get_handoff_url(url)` is renamed `get_cross_domain_url(url)`, and the link parameter is `mana_aid=<anonymous id>` without a timestamp (was `mana_handoff=<anonymous ID>.<unix seconds>`). The SDK has no alias for the old name. Open your website from the game: `get_cross_domain_url(url)` adds `mana_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. The link does not expire, so you can make it at any time. The query and the fragment are kept, and a `mana_aid` that is already in the URL is replaced. Before consent, after opt-out, or without an anonymous ID, the URL is returned unchanged, as before.
-- Tests: the mode `link` is now `cross_domain` (a plain URL, a query, a fragment, both, an old `mana_aid` replaced, before consent, after `reset()`, after opt-out). The fixtures change only by a line number in `main.gd`.
+- Breaking: `get_handoff_url(url)` is renamed `get_cross_domain_url(url)`, and the link parameter is `mn_aid=<anonymous id>` without a timestamp (was `mana_handoff=<anonymous ID>.<unix seconds>`). The SDK has no alias for the old name. Open your website from the game: `get_cross_domain_url(url)` adds `mn_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. The link does not expire, so you can make it at any time. The query and the fragment are kept, and a `mn_aid` that is already in the URL is replaced. Before consent, after opt-out, or without an anonymous ID, the URL is returned unchanged, as before.
+- Tests: the mode `link` is now `cross_domain` (a plain URL, a query, a fragment, both, an old `mn_aid` replaced, before consent, after `reset()`, after opt-out). The fixtures change only by a line number in `main.gd`.
 
 ## 0.11.0 (2026-11-29)
 
