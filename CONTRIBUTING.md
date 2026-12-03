@@ -18,6 +18,16 @@ If you change a request body on purpose, write the fixtures again and review the
 UPDATE_FIXTURES=1 GODOT=/path/to/godot node test_project/run-tests.mjs
 ```
 
+## Android plugin
+
+The Play Install Referrer (P-3032) needs Java, so the addon ships a small Godot 4.2+ "v2" Android plugin: `addons/manalens/android/export_plugin.gd` (an `EditorExportPlugin` that adds the AAR and the `com.android.installreferrer:installreferrer:2.2` dependency to a Gradle export) and the built `addons/manalens/android/manalens-install-referrer.aar`. Its source is `android/` (one Java class, its manifest and its ProGuard rules). After you change it, build the AAR again and commit it:
+
+```bash
+android/build-aar.sh
+```
+
+The script needs a JDK 17 or later and curl, not the Android SDK or Gradle: it compiles against the Godot library, the Install Referrer library and the Android API stubs from Maven (checked by SHA-256) and writes the AAR with fixed timestamps, so the same source gives the same file. The headless tests use a fake plugin (`test_project/fake_referrer.gd`); test a change on a device with a Play Store build.
+
 ## Release
 
 1. In a pull request, set the new version in `addons/manalens/plugin.cfg` (`version="X.Y.Z"`) and put a `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md` (rename `## Unreleased` if it is there). CI checks that the two are the same. Between releases, CI allows a `## Unreleased` section above the newest version; the release workflow does not.
