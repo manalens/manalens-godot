@@ -207,6 +207,7 @@ var _system := {}
 var _engine_version := ""
 var _install_referrer_asked := false  # asked Play in this launch
 var _install_referrer_plugin: Object = null  # the plugin that the SDK waits for
+var _install_referrer_sent_pending := false  # "sent" waits until the queue with the event is on disk
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true when init() ran with enabled = false: every call is a no-op.
@@ -748,6 +749,7 @@ func set_consent(granted: bool) -> void:
 		_cfg.erase_section("session")
 	_save_cfg()
 	_queue.clear()
+	_install_referrer_sent_pending = false
 	if _store_exists(QUEUE_PATH):
 		_store_remove(QUEUE_PATH)
 	_clear_error_history()
@@ -1160,10 +1162,17 @@ func _on_install_referrer(code, referrer = "", click_s = 0, install_begin_s = 0)
 	if begin > 0:
 		properties["install_begin_s"] = begin
 	_touch()
-	_enqueue(_build("track", "install_referrer", properties))
-	_cfg.set_value("install_referrer", "state", "sent")
-	_save_cfg()
-	_save_queue()  # The state says sent: keep the event on disk at once.
+	# Set before _enqueue(), which can save the queue itself. _save_queue() writes
+	# the state once the event is on disk, so a failed queue write asks Play
+	# again on the next launch instead of losing the install.
+	_install_referrer_sent_pending = true
+	if not _enqueue(_build("track", "install_referrer", properties)):
+		# before_send dropped it: the game chose not to send it.
+		_install_referrer_sent_pending = false
+		_cfg.set_value("install_referrer", "state", "sent")
+		_save_cfg()
+		return
+	_save_queue()  # Keep the event on disk at once, as the install signal.
 	flush()
 
 
@@ -1942,7 +1951,7 @@ func _save_queue() -> void:
 		return
 	if _web_storage:
 		if _store_write(QUEUE_PATH, JSON.stringify(_queue)):
-			_queue_dirty = false
+			_queue_saved()
 		return
 	# Write a temp file, then rename, so a crash never leaves a cut-off queue.
 	var tmp := QUEUE_PATH + ".tmp"
@@ -1952,7 +1961,16 @@ func _save_queue() -> void:
 	file.store_string(JSON.stringify(_queue))
 	file.close()
 	if DirAccess.rename_absolute(tmp, QUEUE_PATH) == OK:
-		_queue_dirty = false
+		_queue_saved()
+
+
+## The queue is on disk: only now may the state say the install referrer was sent.
+func _queue_saved() -> void:
+	_queue_dirty = false
+	if _install_referrer_sent_pending:
+		_install_referrer_sent_pending = false
+		_cfg.set_value("install_referrer", "state", "sent")
+		_save_cfg()
 
 
 # Errors ----------------------------------------------------------------------
