@@ -2222,6 +2222,39 @@ func _install_referrer_mode(result: Dictionary) -> void:
 	var real = load("res://addons/manalens/manalens.gd").new()
 	_check(real._install_referrer_source() == null, "install_referrer: a plugin on %s" % OS.get_name())
 	real.free()
+
+	# 10. The queue write fails (a directory where the queue file goes): the state
+	# says sent only once the queue with the event is on disk.
+	_fresh()
+	DirAccess.make_dir_absolute("user://manalens_queue.json")
+	plugin = load("res://fake_referrer.gd").new()
+	plugin.answers = [[0, "utm_source=disk", "0", "0"]]
+	sdk = _referrer_sdk(plugin, {})
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(_referrer_events(sdk).size() == 1 and _referrer_state() == "", "install_referrer: the state is %s before the queue is on disk" % _referrer_state())
+	DirAccess.remove_absolute("user://manalens_queue.json")
+	sdk._save_queue()
+	_check(FileAccess.file_exists("user://manalens_queue.json") and _referrer_state() == "sent", "install_referrer: the state is %s after the queue write" % _referrer_state())
+	_stop(sdk)
+	sdk.queue_free()
+	plugin.free()
+
+	# 11. The queue is never written in that launch: the next launch asks again.
+	_fresh()
+	DirAccess.make_dir_absolute("user://manalens_queue.json")
+	plugin = load("res://fake_referrer.gd").new()
+	plugin.answers = [[0, "utm_source=lost", "0", "0"]]
+	sdk = _referrer_sdk(plugin, {})
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_stop(sdk)
+	sdk.queue_free()
+	plugin.free()
+	_check(_referrer_state() == "", "install_referrer: the state is %s with no queue on disk" % _referrer_state())
+	DirAccess.remove_absolute("user://manalens_queue.json")
+	var retried = await _referrer_launch({}, [[0, "utm_source=lost", "0", "0"]])
+	_check(retried[0] == 1 and retried[1].size() == 1 and _referrer_state() == "sent", "install_referrer: after a failed queue write the next launch asked %d times" % retried[0])
 	_fresh()
 
 
