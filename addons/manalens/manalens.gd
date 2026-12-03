@@ -113,7 +113,7 @@ const MAX_STRING := 1024
 const MAX_PROPERTY_KEYS := 50
 const MAX_PROPERTY_BYTES := 8 * 1024
 ## Identity handoff (P-2523): the URL parameter that the web SDK reads.
-const HANDOFF_PARAM := "mana_handoff"
+const HANDOFF_PARAM := "mn_handoff"
 
 var _options := {
 	## false: the SDK sends nothing, writes no files and keeps no ID. Use
@@ -829,7 +829,7 @@ func get_anonymous_id() -> String:
 ##
 ##   OS.shell_open(Manalens.get_handoff_url("https://example.com/wiki"))
 ##
-## The SDK adds `mana_handoff=<anonymous ID>.<unix seconds>` to the URL. The
+## The SDK adds `mn_handoff=<anonymous ID>.<unix seconds>` to the URL. The
 ## value holds the current time and the link works for 10 minutes, so call this
 ## when the player clicks, not earlier. The website's Manalens SDK removes the
 ## parameter from the address bar. Before consent (or before init, or without
