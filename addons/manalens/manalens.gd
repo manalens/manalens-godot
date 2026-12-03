@@ -1504,6 +1504,11 @@ func _read_device() -> Dictionary:
 		# Ubuntu 24.04). The SPEC wants the kernel version.
 		var file := FileAccess.open("/proc/sys/kernel/osrelease", FileAccess.READ)
 		raw["os_version"] = file.get_line() if file != null else ""
+	if os_name == "Android" and OS.has_method("get_version_alias"):
+		# OS.get_version() is "<API level>.<build number>" on Android (35.12592187
+		# on Android 15), so the release version is read from the alias,
+		# "15 (SDK 35 build 12592187)" (Godot 4.3+). Older engines send none.
+		raw["os_version"] = OS.get_version_alias()
 	if not OS.has_feature("web"):
 		# Not on web: the engine has no CPU name there and logs an error.
 		raw["cpu"] = OS.get_processor_name()
