@@ -1954,57 +1954,86 @@ func _app_ids(values: Dictionary) -> Array:
 	return ids
 
 
-## device_details (P-2893): context.screen and context.system on every event,
-## read once in init(), with the collector limits. Needs no network.
+## device_details (P-2893, P-3029): context.screen, context.system and
+## context.app.engine_version on every event, exact values, read once in
+## init(), with the collector limits. Needs no network.
 func _device_details_mode(result: Dictionary) -> void:
 	var Sdk = load("res://addons/manalens/manalens.gd")
-	# Cleaning rules.
+	# Cleaning rules: exact values.
 	var full: Dictionary = Sdk.device_details({
-		"screen_width": 2560, "screen_height": 1440, "os_name": "macOS", "os_version": "  14.5  ",
-		"gpu": " Apple M2 ", "cpu_cores": 8, "memory_bytes": 17179869184,
+		"screen_width": 2560, "screen_height": 1440, "dpi": 220, "refresh_rate": 59.9400001,
+		"os_name": "macOS", "os_version": "  14.5.0  ", "cpu": " Apple M2 ", "cpu_arch": "arm64",
+		"cpu_cores": 8, "memory_bytes": 17179869184, "gpu": " Apple M2 ", "gpu_driver": "",
+		"rendering_driver": "metal", "device_model": "Mac14,2",
+		"engine_version": {"major": 4, "minor": 5, "patch": 1, "status": "stable"},
 	})
-	_check(full.screen == {"width": 2560, "height": 1440}, "device_details: screen %s" % [full.screen])
-	_check(full.system == {"os_version": "14", "gpu": "Apple M2", "cpu_cores": 8, "memory_gb": 16}, "device_details: system %s" % [full.system])
-	var long: Dictionary = Sdk.device_details({"gpu": "g".repeat(300)})
+	_check(full.screen == {"width": 2560, "height": 1440, "dpi": 220, "refresh_rate": 59.94}, "device_details: screen %s" % [full.screen])
+	_check(full.system == {"os_version": "14.5.0", "cpu": "Apple M2", "cpu_arch": "arm64", "cpu_cores": 8, "memory_mb": 16384, "gpu": "Apple M2", "graphics_api": "metal"}, "device_details: system %s" % [full.system])
+	_check(full.engine_version == "4.5.1.stable", "device_details: engine_version %s" % full.engine_version)
+	_check(typeof(Sdk.device_details({"refresh_rate": 144.0}).screen.refresh_rate) == TYPE_INT, "device_details: a whole refresh_rate is not an integer")
+	for case in [[0.0, null], [-1.0, null], [0.994, null], [0.996, 1], [59.999, 60], [143.856, 143.86], [1000.0, 1000], [1000.004, 1000], [1000.01, null], [NAN, null], ["60", null]]:
+		var got = Sdk.device_details({"refresh_rate": case[0]}).screen.get("refresh_rate")
+		_check(got == case[1], "device_details: refresh_rate %s gave %s, not %s" % [case[0], got, case[1]])
+	for case in [[0, null], [1, 1], [10000, 10000], [10001, null], [96.5, null]]:
+		_check(Sdk.device_details({"dpi": case[0]}).screen.get("dpi") == case[1], "device_details: dpi %s" % [case[0]])
+	var long: Dictionary = Sdk.device_details({"gpu": "g".repeat(300), "cpu": "c".repeat(300), "gpu_driver": "d".repeat(300), "os_name": "Android", "device_model": "m".repeat(300)})
 	_check(String(long.system.get("gpu", "")).length() == 128, "device_details: gpu is not cut to 128")
-	# No CPU name, even when the raw values have one.
-	var named: Dictionary = Sdk.device_details({"cpu": "AMD Ryzen 5 5600X 6-Core Processor", "cpu_name": "x"})
-	_check(named.system.is_empty(), "device_details: a cpu name was sent: %s" % [named.system])
-	# Memory: physical bytes to GB (rounded), then the band. Under 0.5 GB is left out.
-	var memory_cases := [[16642998272, 16], [8053063680, 8], [536870912, 1], [536870911, null], [268435456, null], [-1, null], [0, null], [24696061952, 16], [107374182400, 64]]
-	for case in memory_cases:
-		var got = Sdk.device_details({"memory_bytes": case[0]}).system.get("memory_gb")
-		_check(got == case[1], "device_details: %s bytes gave memory_gb %s, not %s" % [case[0], got, case[1]])
-	for case in [[0.4, 0], [0.0, 0], [-1.0, 0], [0.5, 1], [3.0, 1], [3.6, 4], [4.0, 4], [7.4, 4], [8.0, 8], [12.0, 12], [15.6, 16], [16.0, 16], [23.0, 16], [24.0, 24], [32.0, 32], [63.0, 32], [64.0, 64], [100.0, 64], [1e12, 64]]:
-		_check(Sdk.memory_gb_band(case[0]) == case[1], "device_details: %s GB gave band %s, not %s" % [case[0], Sdk.memory_gb_band(case[0]), case[1]])
-	# Processors: the band.
-	for case in [[0, 0], [-2, 0], [1, 1], [2, 1], [3, 1], [4, 4], [5, 4], [6, 6], [7, 6], [8, 8], [11, 8], [12, 12], [13, 12], [15, 12], [16, 16], [64, 16]]:
-		_check(Sdk.cpu_cores_band(case[0]) == case[1], "device_details: %s cores gave band %s, not %s" % [case[0], Sdk.cpu_cores_band(case[0]), case[1]])
-	_check(Sdk.device_details({"cpu_cores": 2000}).system == {"cpu_cores": 16}, "device_details: 2000 cores are not band 16")
+	_check(String(long.system.get("cpu", "")).length() == 128, "device_details: cpu is not cut to 128")
+	_check(String(long.system.get("gpu_driver", "")).length() == 64, "device_details: gpu_driver is not cut to 64")
+	_check(String(long.system.get("device_model", "")).length() == 64, "device_details: device_model is not cut to 64")
+	# Memory: physical bytes to MB, rounded. Under 0.5 MB is left out.
+	for case in [[17179869184, 16384], [16642998272, 15872], [8053063680, 7680], [1048576, 1], [524288, 1], [524287, null], [-1, null], [0, null], [17592186044416, 16777216], [17592186044416 + 1048576, null]]:
+		var got = Sdk.device_details({"memory_bytes": case[0]}).system.get("memory_mb")
+		_check(got == case[1], "device_details: %s bytes gave memory_mb %s, not %s" % [case[0], got, case[1]])
+	# Processors: the exact count, 1 to 1024.
+	for case in [[0, null], [-2, null], [1, 1], [12, 12], [13, 13], [1024, 1024], [1025, null], [1.5, null]]:
+		_check(Sdk.device_details({"cpu_cores": case[0]}).system.get("cpu_cores") == case[1], "device_details: %s cores" % [case[0]])
+	# vram_mb: only from the test hook; 1 to 1048576.
+	for case in [[12288, 12288], [0, null], [1048577, null]]:
+		_check(Sdk.device_details({"vram_mb": case[0]}).system.get("vram_mb") == case[1], "device_details: vram_mb %s" % [case[0]])
 	# Control characters become spaces, then trim and cut.
-	var controls: Dictionary = Sdk.device_details({"gpu": "\tNVIDIA\nGeForce\u0007RTX\u007f3060\r\n"})
+	var controls: Dictionary = Sdk.device_details({"gpu": "\tNVIDIA\nGeForce\u0007RTX\u007f3060\r\n", "cpu": "AMD\u0085Ryzen"})
 	_check(controls.system.get("gpu") == "NVIDIA GeForce RTX 3060", "device_details: control characters gave gpu %s" % [controls.system.get("gpu")])
+	_check(controls.system.get("cpu") == "AMD Ryzen", "device_details: control characters gave cpu %s" % [controls.system.get("cpu")])
 	_check(Sdk.device_details({"gpu": "\u0001\u0002"}).system.is_empty(), "device_details: a gpu of control characters was sent")
-	# The major OS version only.
+	# The numeric OS version.
 	var os_cases := [
-		["Windows", "10.0.19045", "10"], ["Windows", "10.0.22631", "11"], ["Windows", "10.0.21999", "10"],
-		["Windows", "10.0.22000", "11"], ["Windows", "10.0", "10"], ["Windows", "6.1.7601", "6"],
-		["Windows", " 10.0.22631 ", "11"], ["Windows", "123456.0.1", ""], ["Windows", "", ""],
-		["macOS", "10.15.7", "10.15"], ["macOS", "14.5", "14"], ["macOS", "14.5.0", "14"], ["macOS", "10", "10"],
-		["macOS", "10.1234", ""],
-		["Linux", "6.5.0-41-generic", "6.5"], ["Linux", "6.8.12-valve2-1-neptune", "6.8"], ["Linux", "6", ""],
-		["Linux", "Linux", ""], ["Android", "14", "14"], ["iOS", "17.5.1", "17"], ["Web", "", ""],
+		["Windows", "10.0.19045", "10.0.19045"], ["Windows", "10.0.22631", "10.0.22631"], ["Windows", "10.0.22631.4317", "10.0.22631"],
+		["Windows", "10.0", "10.0"], ["Windows", " 10.0.22631 ", "10.0.22631"], ["Windows", "1234567.0.1", ""], ["Windows", "", ""],
+		["macOS", "10.15.7", "10.15.7"], ["macOS", "14.5", "14.5"], ["macOS", "14.5.0", "14.5.0"],
+		["Linux", "6.5.0-41-generic", "6.5.0"], ["Linux", "6.8.12-valve2-1-neptune", "6.8.12"], ["Linux", "6", "6"],
+		["Linux", "Linux", ""], ["Linux", "1.2.3.4.5", ""], ["Android", "14", "14"], ["Android", "8.1.0", "8.1.0"],
+		["iOS", "17.5.1", "17.5.1"], ["Web", "", ""], ["FreeBSD", "14.1-RELEASE", "14.1"],
 	]
 	for case in os_cases:
-		_check(Sdk.major_os_version(case[0], case[1]) == case[2], "device_details: %s %s gave os_version %s, not %s" % [case[0], case[1], Sdk.major_os_version(case[0], case[1]), case[2]])
-	_check(Sdk.device_details({"os_name": "Windows", "os_version": "10.0.22631"}).system == {"os_version": "11"}, "device_details: Windows 10.0.22631 is not os_version 11")
+		_check(Sdk.os_version_of(case[0], case[1]) == case[2], "device_details: %s %s gave os_version %s, not %s" % [case[0], case[1], Sdk.os_version_of(case[0], case[1]), case[2]])
+	# cpu_arch and graphics_api mappings.
+	for case in [["x86_64", "x64"], ["x86_32", "x86"], ["arm64", "arm64"], ["arm32", "arm"], ["wasm32", "other"], ["rv64", "other"], ["", ""]]:
+		_check(Sdk.cpu_arch_of(case[0]) == case[1], "device_details: cpu_arch %s gave %s" % [case[0], Sdk.cpu_arch_of(case[0])])
+	var api_cases := [
+		["d3d12", "Windows", "d3d12"], ["vulkan", "Linux", "vulkan"], ["vulkan", "Android", "vulkan"], ["metal", "iOS", "metal"],
+		["opengl3", "Windows", "opengl"], ["opengl3", "Linux", "opengl"], ["opengl3", "Android", "opengles"], ["opengl3", "iOS", "opengles"],
+		["opengl3_es", "Linux", "opengles"], ["opengl3_angle", "Windows", "opengles"], ["opengl3", "Web", "webgl2"],
+		["dummy", "Windows", ""], ["dummy", "Web", ""], ["", "Windows", ""], ["software", "Windows", "other"],
+	]
+	for case in api_cases:
+		_check(Sdk.graphics_api_of(case[0], case[1]) == case[2], "device_details: %s on %s gave graphics_api %s, not %s" % [case[0], case[1], Sdk.graphics_api_of(case[0], case[1]), case[2]])
+	# A dummy renderer: no gpu, no gpu_driver, no graphics_api.
+	_check(Sdk.device_details({"rendering_driver": "dummy", "gpu": "llvmpipe", "gpu_driver": "1.0"}).system.is_empty(), "device_details: a dummy renderer sent gpu values")
+	# device_model only on Android and iOS.
+	_check(Sdk.device_details({"os_name": "Windows", "device_model": "System Product Name"}).system.is_empty(), "device_details: device_model on desktop")
+	_check(Sdk.device_details({"os_name": "iOS", "device_model": "iPhone15,2"}).system.get("device_model") == "iPhone15,2", "device_details: no device_model on iOS")
+	# engine_version.
+	for case in [[{"major": 4, "minor": 3, "patch": 0, "status": "stable"}, "4.3.0.stable"], [{"major": 4, "minor": 6, "patch": 0, "status": "beta 2"}, "4.6.0.beta 2"],
+			[{"major": 4, "minor": 3, "patch": 0, "status": "st/able"}, ""], [{"major": 4, "minor": 3, "patch": 0, "status": "s".repeat(30)}, ""], [{"major": 4, "minor": 3}, ""], [null, ""]]:
+		_check(Sdk.engine_version_of(case[0]) == case[1], "device_details: engine_version %s gave %s" % [case[0], Sdk.engine_version_of(case[0])])
 	# Headless or web: empty strings, 0 and -1 are left out, and so are the empty objects.
 	var empty: Dictionary = Sdk.device_details({
-		"screen_width": 0, "screen_height": 0, "os_name": "", "os_version": "   ", "gpu": "",
-		"cpu_cores": 0, "memory_bytes": -1,
+		"screen_width": 0, "screen_height": 0, "dpi": 0, "refresh_rate": -1.0, "os_name": "", "os_version": "   ",
+		"cpu": "", "cpu_arch": "", "gpu": "", "gpu_driver": "", "rendering_driver": "", "cpu_cores": 0, "memory_bytes": -1,
 	})
-	_check(empty.screen.is_empty() and empty.system.is_empty(), "device_details: empty values were sent: %s" % [empty])
-	var half: Dictionary = Sdk.device_details({"screen_width": 1920, "screen_height": 0, "cpu_cores": 1.5, "gpu": 3, "os_version": 10})
+	_check(empty.screen.is_empty() and empty.system.is_empty() and empty.engine_version == "", "device_details: empty values were sent: %s" % [empty])
+	var half: Dictionary = Sdk.device_details({"screen_width": 1920, "screen_height": 0, "cpu_cores": 1.5, "gpu": 3, "os_version": 10, "cpu": 7})
 	_check(half.screen.is_empty() and half.system.is_empty(), "device_details: out of range values were sent: %s" % [half])
 	# Every event has the same values; read once in init().
 	_fresh()
@@ -2012,23 +2041,28 @@ func _device_details_mode(result: Dictionary) -> void:
 	add_child(sdk)
 	sdk.init(_fixture_options(OFFLINE_ENDPOINT, {"flush_at": 50}))
 	sdk.track("device_event")
-	sdk.device = {"gpu": "Changed", "screen_width": 800, "screen_height": 600}
+	sdk.device = {"gpu": "Changed", "screen_width": 800, "screen_height": 600, "engine_version": {"major": 9, "minor": 0, "patch": 0, "status": "dev"}}
 	sdk.track("device_event_2")
-	var expected_screen := {"width": 1920, "height": 1080}
-	var expected_system := {"os_version": "11", "gpu": "NVIDIA GeForce RTX 3060", "cpu_cores": 12, "memory_gb": 16}
+	var expected_screen := {"width": 1920, "height": 1080, "dpi": 96, "refresh_rate": 144}
+	var expected_system := {
+		"os_version": "10.0.22631", "cpu": "AMD Ryzen 7 5800X 8-Core Processor", "cpu_arch": "x64", "cpu_cores": 16,
+		"memory_mb": 32768, "gpu": "NVIDIA GeForce RTX 3060", "gpu_driver": "560.94", "vram_mb": 12288, "graphics_api": "d3d12",
+	}
 	_check(sdk._queue.size() >= 2, "device_details: no events")
 	for entry in sdk._queue:
 		var context: Dictionary = entry.event.context
 		_check(context.get("screen") == expected_screen, "device_details: %s has screen %s" % [entry.event.get("event", entry.event.type), context.get("screen")])
 		_check(context.get("system") == expected_system, "device_details: %s has system %s" % [entry.event.get("event", entry.event.type), context.get("system")])
+		_check(context.app.get("engine_version") == "4.3.0.stable", "device_details: %s has engine_version %s" % [entry.event.get("event", entry.event.type), context.app.get("engine_version")])
 	var first = _last_named(sdk, "device_event")
 	if first != null:
 		first.context.screen["width"] = 1
-	_check(sdk._context().screen.width == 1920, "device_details: an event shares the screen object with the SDK")
+		first.context.system["cpu_cores"] = 1
+	_check(sdk._context().screen.width == 1920 and sdk._context().system.cpu_cores == 16, "device_details: an event shares the screen or system object with the SDK")
 	result["device_context"] = sdk._context()
 	_stop(sdk)
 	sdk.queue_free()
-	# before_send can read screen and system but cannot change them.
+	# before_send can read screen, system and app but cannot change them.
 	_fresh()
 	var guarded = load("res://fixture_sdk.gd").new()
 	add_child(guarded)
@@ -2044,9 +2078,16 @@ func _device_details_mode(result: Dictionary) -> void:
 	var kept = _last_named(guarded, "guarded_event")
 	_check(seen.has("NVIDIA GeForce RTX 3060"), "device_details: before_send did not see context.system")
 	_check(kept != null and kept.context.get("screen") == expected_screen and kept.context.get("system") == expected_system, "device_details: before_send changed screen or system: %s" % [kept.context if kept != null else "no event"])
+	guarded.set_before_send(func(event: Dictionary):
+		event.context.app["engine_version"] = "0.0.0.changed"
+		event["event"] = "renamed_event"
+		return event)
+	guarded.track("app_event")
+	var app_kept = _last_named(guarded, "app_event")
+	_check(app_kept != null and app_kept.context.app.get("engine_version") == "4.3.0.stable", "device_details: before_send changed engine_version")
 	_stop(guarded)
 	guarded.queue_free()
-	# A device with nothing known: no screen and no system keys.
+	# A device with nothing known: no screen and no system keys, no engine_version.
 	_fresh()
 	var bare = load("res://fixture_sdk.gd").new()
 	bare.device = {"screen_width": 0, "screen_height": 0, "os_name": "", "os_version": "", "gpu": "", "cpu_cores": 0, "memory_bytes": -1}
@@ -2055,13 +2096,21 @@ func _device_details_mode(result: Dictionary) -> void:
 	bare.track("bare_event")
 	var sent = _last_named(bare, "bare_event")
 	var bare_context: Dictionary = sent.context if sent != null else {"screen": "no event"}
-	_check(not bare_context.has("screen") and not bare_context.has("system"), "device_details: empty objects were sent: %s" % [bare_context])
+	_check(not bare_context.has("screen") and not bare_context.has("system") and not bare_context.get("app", {}).has("engine_version"), "device_details: empty objects were sent: %s" % [bare_context])
 	_stop(bare)
 	bare.queue_free()
-	# The real engine read must not fail (headless here: some values are empty).
+	# The real engine read must not fail. Headless here: no screen and no
+	# GPU values; the engine version is this Godot.
 	var engine_sdk = Sdk.new()
 	var real: Dictionary = Sdk.device_details(engine_sdk._read_device())
 	engine_sdk.free()
 	_check(typeof(real.get("screen")) == TYPE_DICTIONARY and typeof(real.get("system")) == TYPE_DICTIONARY, "device_details: the engine read failed")
+	var info := Engine.get_version_info()
+	_check(real.get("engine_version") == "%d.%d.%d.%s" % [info.major, info.minor, info.patch, info.status], "device_details: engine_version %s" % real.get("engine_version"))
+	if DisplayServer.get_name() == "headless":
+		_check(real.screen.is_empty() and not real.system.has("gpu") and not real.system.has("graphics_api"), "device_details: headless sent screen or GPU values: %s" % [real])
+	_check(real.system.get("cpu_cores", 0) == OS.get_processor_count(), "device_details: cpu_cores is not the exact count")
+	if OS.get_name() == "Linux":
+		_check(String(real.system.get("os_version", "")).count(".") >= 1, "device_details: Linux os_version is not the kernel: %s" % real.system.get("os_version"))
 	result["device_real"] = real
 	_fresh()
