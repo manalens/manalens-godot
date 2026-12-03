@@ -34,10 +34,17 @@ func _crash_log_path(_started_at: float) -> String:
 	return ""
 
 
-## Fixed device details (sdks/SPEC.md "Device details"), as the Unity tests.
+## Fixed device details (sdks/SPEC.md "Device details", Rules): the same
+## full set as the Unity and Unreal test hooks, so the fixtures stay equal.
+## vram_mb is here although Godot does not read it. engine_version is the
+## fixed Godot test value 4.3.0.stable.
 var device := {
-	"screen_width": 1920, "screen_height": 1080, "os_name": "Windows", "os_version": "10.0.22631",
-	"gpu": "NVIDIA GeForce RTX 3060", "cpu_cores": 12, "memory_bytes": 17179869184,
+	"screen_width": 1920, "screen_height": 1080, "dpi": 96, "refresh_rate": 144.0,
+	"os_name": "Windows", "os_version": "10.0.22631",
+	"cpu": "AMD Ryzen 7 5800X 8-Core Processor", "cpu_arch": "x86_64", "cpu_cores": 16,
+	"memory_bytes": 34359738368, "gpu": "NVIDIA GeForce RTX 3060", "gpu_driver": "560.94",
+	"vram_mb": 12288, "rendering_driver": "d3d12",
+	"engine_version": {"major": 4, "minor": 3, "patch": 0, "status": "stable"},
 }
 
 

@@ -41,7 +41,7 @@ signal send_failed(status: int, dropped: int)
 signal steam_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
-const LIBRARY_VERSION := "0.11.0"
+const LIBRARY_VERSION := "0.12.0"
 const CONFIG_PATH := "user://manalens.cfg"
 const QUEUE_PATH := "user://manalens_queue.json"
 ## The hang that the watchdog thread saw while the main thread was stuck
@@ -112,6 +112,14 @@ const MAX_STRING := 1024
 ## UTF-8 bytes of JSON (P-2700). The SDK drops the extra keys with a warning.
 const MAX_PROPERTY_KEYS := 50
 const MAX_PROPERTY_BYTES := 8 * 1024
+## Android Play Install Referrer (P-3032): the singleton of the SDK's Android
+## plugin (addons/manalens/android), its signal, and the answer codes
+## (InstallReferrerClient.InstallReferrerResponse).
+const INSTALL_REFERRER_SINGLETON := "ManalensInstallReferrer"
+const INSTALL_REFERRER_SIGNAL := "install_referrer"
+const INSTALL_REFERRER_OK := 0
+const INSTALL_REFERRER_FEATURE_NOT_SUPPORTED := 2
+const INSTALL_REFERRER_DEVELOPER_ERROR := 3
 ## Identity handoff (P-2523): the URL parameter that the web SDK reads.
 const HANDOFF_PARAM := "mana_handoff"
 
@@ -191,10 +199,14 @@ var _initialized := false
 ## true on a server build without track_server_builds: no automatic client events.
 var _server_quiet := false
 var _device := ""  # context.app.device: "steam_deck" when Steam sets SteamDeck=1; read once in init()
-## context.screen and context.system (P-2893): coarse device details, read
-## once in init(). Unknown values are left out; an empty object is left out.
+## context.screen, context.system and context.app.engine_version (P-2893,
+## P-3029): exact device details, read once in init(). Unknown values are left
+## out; an empty object is left out.
 var _screen := {}
 var _system := {}
+var _engine_version := ""
+var _install_referrer_asked := false  # asked Play in this launch
+var _install_referrer_plugin: Object = null  # the plugin that the SDK waits for
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true when init() ran with enabled = false: every call is a no-op.
@@ -339,6 +351,7 @@ func init(options: Dictionary = {}) -> void:
 	var details := device_details(_read_device())
 	_screen = details.screen
 	_system = details.system
+	_engine_version = details.engine_version
 	_server_quiet = is_server_build() and not bool(_options.track_server_builds)
 	if _server_quiet:
 		print("Manalens: server build (dedicated_server or headless); no game_open, session or game_crash events. Set track_server_builds to send them")
@@ -1052,6 +1065,7 @@ func _start_identity() -> void:
 	# Next frame: an identify() that the game calls right after init() wins.
 	_try_auto_identify.call_deferred()
 	_try_steam_link.call_deferred()
+	_try_install_referrer()
 	flush()
 
 
@@ -1075,6 +1089,88 @@ func _try_auto_identify() -> void:
 		return  # Try again on the next tick: the game may start Steam later.
 	_auto_identify_tries = 0
 	_identify(steam_user_id(String(_options.publishable_key), steam_id), {"storefront": "steam"}, "steam")
+
+
+## Android (P-3032): ask Google Play for the install referrer once per
+## install and send one install_referrer track event. Only after consent, on
+## a build for Play (storefront play, or no storefront), once per launch, and
+## only when the SDK's Android plugin is in the build (Use Gradle Build). The
+## answer is asynchronous: _on_install_referrer(). The SDK state file keeps
+## whether it was sent, or whether Play can never answer.
+func _try_install_referrer() -> void:
+	if _install_referrer_asked or not _identity_active or _server_quiet:
+		return
+	var storefront := String(_options.storefront)
+	if storefront != "" and storefront != "play":
+		return
+	if String(_cfg.get_value("install_referrer", "state", "")) != "":
+		return  # "sent" or "unsupported": never ask again.
+	var plugin := _install_referrer_source()
+	# No has_method() check: a JNI singleton may not report its Java methods.
+	if plugin == null or not plugin.has_signal(INSTALL_REFERRER_SIGNAL):
+		return  # Not Android, or a build without the plugin: skip silently.
+	_install_referrer_asked = true
+	_install_referrer_plugin = plugin
+	if not plugin.is_connected(INSTALL_REFERRER_SIGNAL, _on_install_referrer):
+		plugin.connect(INSTALL_REFERRER_SIGNAL, _on_install_referrer)
+	plugin.call("getInstallReferrer")
+
+
+## The plugin singleton on Android, or null. Tests replace it with a fake.
+func _install_referrer_source() -> Object:
+	if OS.get_name() != "Android" or not Engine.has_singleton(INSTALL_REFERRER_SINGLETON):
+		return null
+	return Engine.get_singleton(INSTALL_REFERRER_SINGLETON)
+
+
+## The plugin's answer: code (InstallReferrerResponse), the referrer, and the
+## click and install begin times in unix seconds (text or int; 0 when Play
+## has none). OK: send the event and remember it. FEATURE_NOT_SUPPORTED and
+## DEVELOPER_ERROR: remember it and never ask again. Any other code
+## (SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED): ask again on the next launch.
+func _on_install_referrer(code, referrer = "", click_s = 0, install_begin_s = 0) -> void:
+	if _install_referrer_plugin != null and is_instance_valid(_install_referrer_plugin) and _install_referrer_plugin.is_connected(INSTALL_REFERRER_SIGNAL, _on_install_referrer):
+		_install_referrer_plugin.disconnect(INSTALL_REFERRER_SIGNAL, _on_install_referrer)
+	_install_referrer_plugin = null
+	if _disabled or not _identity_active or not _identity_allowed():
+		return  # Consent was withdrawn while Play answered: ask on a later launch.
+	var answer := int(code) if typeof(code) in [TYPE_INT, TYPE_FLOAT] else -999
+	if answer == INSTALL_REFERRER_FEATURE_NOT_SUPPORTED or answer == INSTALL_REFERRER_DEVELOPER_ERROR:
+		_cfg.set_value("install_referrer", "state", "unsupported")
+		_cfg.set_value("install_referrer", "code", answer)
+		_save_cfg()
+		return
+	if answer != INSTALL_REFERRER_OK:
+		if _options.debug:
+			print("Manalens: Play gave no install referrer (code %d); asking again on the next launch" % answer)
+		return
+	var properties := {}
+	var text := _no_controls(String(referrer) if typeof(referrer) in [TYPE_STRING, TYPE_STRING_NAME] else "").strip_edges().left(MAX_STRING)
+	if text != "":
+		properties["referrer"] = text
+	var click := _unix_seconds(click_s)
+	if click > 0:
+		properties["referrer_click_s"] = click
+	var begin := _unix_seconds(install_begin_s)
+	if begin > 0:
+		properties["install_begin_s"] = begin
+	_touch()
+	_enqueue(_build("track", "install_referrer", properties))
+	_cfg.set_value("install_referrer", "state", "sent")
+	_save_cfg()
+	_save_queue()  # The state says sent: keep the event on disk at once.
+	flush()
+
+
+## Unix seconds from an int, a float or decimal text; 0 when it is not one.
+static func _unix_seconds(value) -> int:
+	if typeof(value) == TYPE_INT:
+		return maxi(value, 0)
+	if typeof(value) == TYPE_FLOAT and is_finite(value):
+		return maxi(int(value), 0)
+	if (typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME) and String(value).strip_edges().is_valid_int():
+		return maxi(String(value).strip_edges().to_int(), 0)
+	return 0
 
 
 ## The SteamID64 of the signed-in Steam user as text, or "" when the GodotSteam
@@ -1342,6 +1438,8 @@ func _context() -> Dictionary:
 		app["device"] = _device
 	if _store_app_id != "":
 		app["store_app_id"] = _store_app_id
+	if _engine_version != "":
+		app["engine_version"] = _engine_version
 	var context := {
 		"app": app,
 		"locale": OS.get_locale().replace("_", "-").left(32),
@@ -1360,38 +1458,62 @@ func _context() -> Dictionary:
 	return context
 
 
-## The raw device values from the engine. Headless and web builds give empty
-## strings or 0 for some of them; device_details() leaves those out. The
-## fixture SDK overrides this with fixed values.
+## The raw device values from the engine (sdks/SPEC.md "Device details",
+## the Godot column). Read once in init() on the main thread. Headless and web
+## builds give empty strings, 0 or -1 for some of them; device_details() leaves
+## those out. No vram_mb: Godot gives no reliable value. The fixture SDK
+## overrides this with fixed values.
 func _read_device() -> Dictionary:
-	var size := Vector2i.ZERO
-	if DisplayServer.get_name() != "headless":
-		size = DisplayServer.screen_get_size(DisplayServer.get_primary_screen())
-	var memory = OS.get_memory_info().get("physical", -1)
-	return {
-		"screen_width": size.x,
-		"screen_height": size.y,
-		"os_name": OS.get_name(),
+	var os_name := OS.get_name()
+	var raw := {
+		"os_name": os_name,
 		"os_version": OS.get_version(),
-		"gpu": RenderingServer.get_video_adapter_name(),
+		"cpu_arch": Engine.get_architecture_name(),
 		"cpu_cores": OS.get_processor_count(),
-		"memory_bytes": int(memory) if typeof(memory) in [TYPE_INT, TYPE_FLOAT] else -1,
+		"gpu": RenderingServer.get_video_adapter_name(),
+		"rendering_driver": RenderingServer.get_current_rendering_driver_name(),
+		"engine_version": Engine.get_version_info(),
 	}
+	if DisplayServer.get_name() != "headless":
+		var screen := DisplayServer.get_primary_screen()
+		var size := DisplayServer.screen_get_size(screen)
+		raw["screen_width"] = size.x
+		raw["screen_height"] = size.y
+		raw["dpi"] = DisplayServer.screen_get_dpi(screen)
+		raw["refresh_rate"] = DisplayServer.screen_get_refresh_rate(screen)
+	else:
+		# --headless draws nothing (a dummy rasterizer), but the driver name is
+		# still the one of the project settings.
+		raw["rendering_driver"] = "dummy"
+	if os_name == "Linux":
+		# OS.get_version() is the distribution's version on Linux (24.04 on
+		# Ubuntu 24.04). The SPEC wants the kernel version.
+		var file := FileAccess.open("/proc/sys/kernel/osrelease", FileAccess.READ)
+		raw["os_version"] = file.get_line() if file != null else ""
+	if not OS.has_feature("web"):
+		# Not on web: the engine has no CPU name there and logs an error.
+		raw["cpu"] = OS.get_processor_name()
+	var memory = OS.get_memory_info().get("physical", -1)
+	raw["memory_bytes"] = int(memory) if typeof(memory) in [TYPE_INT, TYPE_FLOAT] else -1
+	var driver := OS.get_video_adapter_driver_info()  # [name, version] on Windows and Linux
+	if driver.size() >= 2:
+		raw["gpu_driver"] = driver[1]
+	if os_name == "Android" or os_name == "iOS":
+		raw["device_model"] = OS.get_model_name()  # Desktop gives board names: not sent.
+	return raw
 
 
-## The bands of logical processors and of memory in GB (sdks/SPEC.md
-## "Device details"). The SDK sends the largest band that is not more than
-## the value.
-const CPU_CORES_BANDS := [1, 4, 6, 8, 12, 16]
-const MEMORY_GB_BANDS := [1, 4, 8, 12, 16, 24, 32, 64]
-
-
-## Cleans raw device values into {"screen": {...}, "system": {...}}. The
-## values are coarse so that they cannot help to fingerprint a player:
-## os_version is the major version only (major_os_version), the gpu name is
-## trimmed and cut to 128 characters, cpu_cores and memory_gb are bands
-## (memory: physical bytes / 1024^3, rounded, then the band). Screen sizes 1
-## to 100000. No CPU name. Any other value is left out.
+## Cleans raw device values into {"screen": {...}, "system": {...},
+## "engine_version": "..."} with the collector rules (sdks/SPEC.md "Device
+## details"). Exact values: the screen size (1 to 100000), dpi (1 to 10000),
+## refresh_rate (1 to 1000, two decimals), os_version (os_version_of()), cpu
+## (128 characters), cpu_arch (cpu_arch_of()), cpu_cores (1 to 1024),
+## memory_mb (memory_bytes / 1048576, rounded, 1 to 16777216), gpu (128),
+## gpu_driver (64), vram_mb (1 to 1048576: only the test hook gives it),
+## graphics_api (graphics_api_of()), device_model (64, only Android and iOS).
+## Text: control characters become spaces, then trim and cut. No gpu or
+## gpu_driver with a dummy renderer. Any other value is left out, and so is
+## an empty object.
 static func device_details(raw: Dictionary) -> Dictionary:
 	var screen := {}
 	var width := _int_in(raw.get("screen_width"), 1, 100000)
@@ -1399,81 +1521,138 @@ static func device_details(raw: Dictionary) -> Dictionary:
 	if width > 0 and height > 0:
 		screen["width"] = width
 		screen["height"] = height
+	var dpi := _int_in(raw.get("dpi"), 1, 10000)
+	if dpi > 0:
+		screen["dpi"] = dpi
+	var rate = raw.get("refresh_rate")
+	if (typeof(rate) == TYPE_INT or typeof(rate) == TYPE_FLOAT) and not is_nan(float(rate)):
+		var hz := roundf(float(rate) * 100.0) / 100.0
+		if hz >= 1.0 and hz <= 1000.0:
+			screen["refresh_rate"] = int(hz) if hz == floorf(hz) else hz
 	var system := {}
-	var os_name = raw.get("os_name", "")
-	var os_version = raw.get("os_version", "")
-	if typeof(os_name) in [TYPE_STRING, TYPE_STRING_NAME] and typeof(os_version) in [TYPE_STRING, TYPE_STRING_NAME]:
-		var major := major_os_version(String(os_name), String(os_version))
-		if major != "":
-			system["os_version"] = major
-	var gpu = raw.get("gpu")
-	if typeof(gpu) == TYPE_STRING or typeof(gpu) == TYPE_STRING_NAME:
-		var text := _no_controls(String(gpu)).strip_edges().left(128).strip_edges()
-		if text != "":
-			system["gpu"] = text
-	var cores := cpu_cores_band(_int_in(raw.get("cpu_cores"), 1, 1 << 30))
+	var os_name := _text(raw.get("os_name"), 64)
+	var version := os_version_of(os_name, _text(raw.get("os_version"), 256))
+	if version != "":
+		system["os_version"] = version
+	var cpu := _text(raw.get("cpu"), 128)
+	if cpu != "":
+		system["cpu"] = cpu
+	var arch := cpu_arch_of(_text(raw.get("cpu_arch"), 64))
+	if arch != "":
+		system["cpu_arch"] = arch
+	var cores := _int_in(raw.get("cpu_cores"), 1, 1024)
 	if cores > 0:
 		system["cpu_cores"] = cores
 	var bytes = raw.get("memory_bytes")
 	if (typeof(bytes) == TYPE_INT or typeof(bytes) == TYPE_FLOAT) and bytes > 0:
-		var memory := memory_gb_band(float(bytes) / 1073741824.0)
-		if memory > 0:
-			system["memory_gb"] = memory
-	return {"screen": screen, "system": system}
+		var mb := roundf(float(bytes) / 1048576.0)
+		if mb >= 1.0 and mb <= 16777216.0:
+			system["memory_mb"] = int(mb)
+	var driver := _text(raw.get("rendering_driver"), 64)
+	var api := graphics_api_of(driver, os_name)
+	var graphics := driver != "dummy"
+	var gpu := _text(raw.get("gpu"), 128)
+	if gpu != "" and graphics:
+		system["gpu"] = gpu
+	var gpu_driver := _text(raw.get("gpu_driver"), 64)
+	if gpu_driver != "" and graphics:
+		system["gpu_driver"] = gpu_driver
+	var vram := _int_in(raw.get("vram_mb"), 1, 1048576)
+	if vram > 0:
+		system["vram_mb"] = vram
+	if api != "":
+		system["graphics_api"] = api
+	if os_name == "Android" or os_name == "iOS":
+		var model := _text(raw.get("device_model"), 64)
+		if model != "":
+			system["device_model"] = model
+	return {"screen": screen, "system": system, "engine_version": engine_version_of(raw.get("engine_version"))}
 
 
-## The major OS version (sdks/SPEC.md "Device details") from OS.get_name()
-## and OS.get_version(), or "" when the version does not give a match.
-## Windows: a build (the third number, "10.0.22631") of 22000 or more is
-## "11", else the first number. macOS: the first number, or the first two
-## when the first is 10 ("10.15"). Linux: the first two numbers of the
-## kernel ("6.5.0-41-generic" is "6.5"). Others: the first number.
-static func major_os_version(os_name: String, version: String) -> String:
+## The numeric OS version (sdks/SPEC.md "OS version rules") from the OS name
+## and the version text, or "" when it does not match
+## ^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$. The numbers at the start, without text
+## after them: Windows major.minor.build ("10.0.22631"), macOS and iOS the
+## version ("14.5.0"), Linux the kernel without its suffix ("6.5.0-41-generic"
+## is "6.5.0"), Android the version ("14").
+static func os_version_of(os_name: String, version: String) -> String:
 	var found := RegEx.create_from_string("^\\d+(?:\\.\\d+)*").search(version.strip_edges())
 	if found == null:
 		return ""
-	var parts := found.get_string().split(".")
-	var major := ""
-	match os_name:
-		"Windows":
-			major = "11" if parts.size() >= 3 and parts[2].length() <= 9 and int(parts[2]) >= 22000 else parts[0]
-		"macOS":
-			major = parts[0] + "." + parts[1] if parts[0] == "10" and parts.size() >= 2 else parts[0]
-		"Linux":
-			major = parts[0] + "." + parts[1] if parts.size() >= 2 else ""
-		_:
-			major = parts[0]
-	if RegEx.create_from_string("^[0-9]{1,5}(\\.[0-9]{1,3})?$").search(major) == null:
+	var text := found.get_string()
+	if os_name == "Windows":
+		text = ".".join(text.split(".").slice(0, 3))
+	if RegEx.create_from_string("^[0-9]{1,6}(\\.[0-9]{1,6}){0,3}$").search(text) == null:
 		return ""
-	return major
+	return text
 
 
-## The band of logical processors: the largest of 1, 4, 6, 8, 12, 16 that is
-## not more than count. 0: unknown.
-static func cpu_cores_band(count: int) -> int:
-	return _band(count, CPU_CORES_BANDS)
+## context.system.cpu_arch from Engine.get_architecture_name(): x86_64 is
+## x64, x86_32 is x86, arm64 is arm64, arm32 is arm, any other (wasm32, rv64,
+## ppc64, ...) is other. "" when the name is empty.
+static func cpu_arch_of(name: String) -> String:
+	match name:
+		"":
+			return ""
+		"x86_64":
+			return "x64"
+		"x86_32":
+			return "x86"
+		"arm64":
+			return "arm64"
+		"arm32":
+			return "arm"
+	return "other"
 
 
-## The band of memory: gb rounded to the nearest GB, then the largest of 1,
-## 4, 8, 12, 16, 24, 32, 64 that is not more than it. 0: unknown (also when it
-## rounds to 0).
-static func memory_gb_band(gb: float) -> int:
-	if is_nan(gb) or gb <= 0.0:
-		return 0
-	var rounded := roundf(gb)
-	if rounded >= 64.0:
-		return 64
-	return _band(int(rounded), MEMORY_GB_BANDS)
+## context.system.graphics_api from
+## RenderingServer.get_current_rendering_driver_name(): d3d12, vulkan and
+## metal as they are; opengl3 is desktop OpenGL (opengl), but OpenGL ES on
+## Android and iOS (opengles); opengl3_es and opengl3_angle (OpenGL ES through
+## ANGLE) are opengles; a web export is webgl2; a dummy renderer or an empty
+## name is "" (left out); any other name is other.
+static func graphics_api_of(driver: String, os_name: String) -> String:
+	if driver == "" or driver == "dummy":
+		return ""
+	if os_name == "Web":
+		return "webgl2"
+	match driver:
+		"d3d12", "vulkan", "metal":
+			return driver
+		"opengl3":
+			return "opengles" if os_name == "Android" or os_name == "iOS" else "opengl"
+		"opengl3_es", "opengl3_angle":
+			return "opengles"
+	return "other"
 
 
-static func _band(value: int, bands: Array) -> int:
-	if value < 1:
-		return 0
-	var band: int = bands[0]
-	for b in bands:
-		if b <= value:
-			band = b
-	return band
+## context.app.engine_version from Engine.get_version_info():
+## "major.minor.patch.status" ("4.3.0.stable"), or "" when it is not 1 to 32
+## characters of A-Z a-z 0-9 . _ + - and space.
+static func engine_version_of(info) -> String:
+	if typeof(info) != TYPE_DICTIONARY:
+		return ""
+	var parts := []
+	for key in ["major", "minor", "patch"]:
+		var number := _int_in(info.get(key), 0, 1 << 30)
+		if number < 0:
+			return ""
+		parts.append(str(number))
+	var status = info.get("status", "")
+	if typeof(status) != TYPE_STRING and typeof(status) != TYPE_STRING_NAME:
+		return ""
+	var text := ".".join(parts) + "." + String(status).strip_edges()
+	if text.length() > 32 or RegEx.create_from_string("^[A-Za-z0-9._+\\- ]+$").search(text) == null:
+		return ""
+	return text
+
+
+## A text device value: control characters become spaces, then it is trimmed
+## and cut to limit characters. "" when it is not text.
+static func _text(value, limit: int) -> String:
+	if typeof(value) != TYPE_STRING and typeof(value) != TYPE_STRING_NAME:
+		return ""
+	return _no_controls(String(value)).strip_edges().left(limit).strip_edges()
 
 
 ## Control characters (below U+0020, and U+007F to U+009F) become spaces.
