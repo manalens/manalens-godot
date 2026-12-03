@@ -2010,7 +2010,7 @@ func _device_details_mode(result: Dictionary) -> void:
 		["Windows", "10.0", "10.0"], ["Windows", " 10.0.22631 ", "10.0.22631"], ["Windows", "1234567.0.1", ""], ["Windows", "", ""],
 		["macOS", "10.15.7", "10.15.7"], ["macOS", "14.5", "14.5"], ["macOS", "14.5.0", "14.5.0"],
 		["Linux", "6.5.0-41-generic", "6.5.0"], ["Linux", "6.8.12-valve2-1-neptune", "6.8.12"], ["Linux", "6", "6"],
-		["Linux", "Linux", ""], ["Linux", "1.2.3.4.5", ""], ["Android", "14", "14"], ["Android", "8.1.0", "8.1.0"],
+		["Linux", "Linux", ""], ["Linux", "1.2.3.4.5", ""], ["Android", "14", "14"], ["Android", "15 (SDK 35 build 12592187)", "15"], ["Android", "35.12592187", ""], ["Android", "8.1.0", "8.1.0"],
 		["iOS", "17.5.1", "17.5.1"], ["Web", "", ""], ["FreeBSD", "14.1-RELEASE", "14.1"],
 	]
 	for case in os_cases:
