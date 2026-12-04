@@ -1989,8 +1989,8 @@ func _device_details_mode(result: Dictionary) -> void:
 	_check(String(long.system.get("cpu", "")).length() == 128, "device_details: cpu is not cut to 128")
 	_check(String(long.system.get("gpu_driver", "")).length() == 64, "device_details: gpu_driver is not cut to 64")
 	_check(String(long.system.get("device_model", "")).length() == 64, "device_details: device_model is not cut to 64")
-	# Memory: physical bytes to MB, rounded. Under 0.5 MB is left out.
-	for case in [[17179869184, 16384], [16642998272, 15872], [8053063680, 7680], [1048576, 1], [524288, 1], [524287, null], [-1, null], [0, null], [17592186044416, 16777216], [17592186044416 + 1048576, null]]:
+	# Memory: physical bytes to MB, rounded down. Under 1 MB is left out.
+	for case in [[17179869184, 16384], [16642998272, 15872], [8053063680, 7680], [1048576, 1], [2097151, 1], [1048575, null], [524288, null], [-1, null], [0, null], [17592186044416, 16777216], [17592186044416 + 1048576, null]]:
 		var got = Sdk.device_details({"memory_bytes": case[0]}).system.get("memory_mb")
 		_check(got == case[1], "device_details: %s bytes gave memory_mb %s, not %s" % [case[0], got, case[1]])
 	# Processors: the exact count, 1 to 1024.

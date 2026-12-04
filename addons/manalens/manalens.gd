@@ -1456,10 +1456,13 @@ func _context() -> Dictionary:
 		app["engine_version"] = _engine_version
 	var context := {
 		"app": app,
-		"locale": OS.get_locale().replace("_", "-").left(32),
 		"library_name": LIBRARY_NAME,
 		"library_version": LIBRARY_VERSION,
 	}
+	# An empty locale is left out, as in the other SDKs.
+	var locale := OS.get_locale().replace("_", "-").left(32).strip_edges()
+	if locale != "":
+		context["locale"] = locale
 	# The clock's offset from UTC in minutes (480 for UTC+8). The collector uses
 	# it only to match an install to a website visit, and accepts -720 to 840.
 	var offset := int(Time.get_time_zone_from_system().get("bias", 9999))
@@ -1527,7 +1530,7 @@ func _read_device() -> Dictionary:
 ## details"). Exact values: the screen size (1 to 100000), dpi (1 to 10000),
 ## refresh_rate (1 to 1000, two decimals), os_version (os_version_of()), cpu
 ## (128 characters), cpu_arch (cpu_arch_of()), cpu_cores (1 to 1024),
-## memory_mb (memory_bytes / 1048576, rounded, 1 to 16777216), gpu (128),
+## memory_mb (memory_bytes / 1048576, rounded down, 1 to 16777216), gpu (128),
 ## gpu_driver (64), vram_mb (1 to 1048576: only the test hook gives it),
 ## graphics_api (graphics_api_of()), device_model (64, only Android and iOS).
 ## Text: control characters become spaces, then trim and cut. No gpu or
@@ -1564,7 +1567,7 @@ static func device_details(raw: Dictionary) -> Dictionary:
 		system["cpu_cores"] = cores
 	var bytes = raw.get("memory_bytes")
 	if (typeof(bytes) == TYPE_INT or typeof(bytes) == TYPE_FLOAT) and bytes > 0:
-		var mb := roundf(float(bytes) / 1048576.0)
+		var mb := floorf(float(bytes) / 1048576.0)
 		if mb >= 1.0 and mb <= 16777216.0:
 			system["memory_mb"] = int(mb)
 	var driver := _text(raw.get("rendering_driver"), 64)
