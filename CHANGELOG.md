@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.0 (2026-12-04)
+
+- New Playground sample (`addons/manalens/samples/playground/playground.tscn`): buttons for track, track_error, identify, reset, consent, and flush, and a panel with `is_tracking()`, the last send result, and the recent events. Run it with **F6** after you paste the Publishable key in Project Settings.
+
 ## 0.14.1 (2026-12-04)
 
 - `library_version` is now the version of the addon. Version 0.14.0 sent `0.13.0` in `context.library_version`.

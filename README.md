@@ -20,6 +20,8 @@ func _ready() -> void:
     })
 ```
 
+To try the SDK first, run the Playground sample: paste the Publishable key in **Project Settings > Manalens**, open `addons/manalens/samples/playground/playground.tscn`, and press **F6**.
+
 The full API, the options, and how the queue, sessions, consent, and errors work are in [`addons/manalens/README.md`](addons/manalens/README.md).
 
 ## Repository layout

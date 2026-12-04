@@ -90,6 +90,8 @@ Manalens.set_before_send(func(event: Dictionary):
 
 ## Check that events arrive
 
+The Playground sample shows all of this without code. Paste the Publishable key in **Project Settings > Manalens**, open `addons/manalens/samples/playground/playground.tscn`, and press **F6** (Run Current Scene). Its buttons track an event, track an error, identify a player, reset, grant or revoke consent, and send the queue now. The panel shows `is_tracking()`, the last send result, and the recent events, one line each. The events go to your project like the events of your game.
+
 The dock (**Send test event**) checks the key and the endpoint from the editor. To check the events of a running game, print the three check functions, for example from a debug key:
 
 ```gdscript
