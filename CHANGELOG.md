@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.1 (2026-12-04)
+
+- `library_version` is now the version of the addon. Version 0.14.0 sent `0.13.0` in `context.library_version`.
+
 ## 0.14.0 (2026-12-04)
 
 - Check that events arrive (P-3042): three new functions, the same as `IsTracking`, `LastSendResult`, and `RecentEvents` in the Unity SDK.
