@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.2 (2026-12-04)
 
 - `context.system.memory_mb` is now rounded down (was rounded to the nearest MB), as in the Unity and Unreal SDKs. Memory under 1 MB is left out.
 - An empty `context.locale` is now left out (was `""`), as in the Unity and Unreal SDKs.
