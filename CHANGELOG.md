@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.1 (2026-12-04)
 
 - Fix: on Android, `context.system.os_version` was missing. `OS.get_version()` gives `<API level>.<build number>` there (`35.12592187` on Android 15), which is not a valid version. The SDK now reads the release version from `OS.get_version_alias()` (`15`, Godot 4.3 and later). Found on an Android 15 emulator.
 
