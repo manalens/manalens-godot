@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-04)
 
 - Check that events arrive (P-3042): three new functions, the same as `IsTracking`, `LastSendResult`, and `RecentEvents` in the Unity SDK.
   - `is_tracking() -> bool` is `true` when the SDK records events. It is `false` before `init()`, when `enabled` is `false`, before consent in consent mode, and after `set_consent(false)`.
