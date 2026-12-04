@@ -47,6 +47,9 @@ const OFFLINE_MODES = [
   ['steam_deck', 'SteamDeck=1: context.app.device is steam_deck, platform unchanged; without it the key is absent', { SteamDeck: '1' }],
   ['store_app_id', 'context.app.store_app_id: the option wins, else the Steam App ID (also when Steam starts later); only 1 to 10 digits'],
   ['install_referrer', 'Android Play Install Referrer with a fake plugin: one install_referrer event, OK remembered, retry after unavailable or no answer, never after not supported, storefronts, consent'],
+  ['game_updated', 'game_updated after game_open when the saved app_version or build changed: not on the first open, not in an editor run (no save there), not on a quiet server build, after consent, on disk'],
+  ['editor_build', 'an editor run sends editor_build (default dev) as context.app.build; empty means build; a game run sends build'],
+  ['steam_storefront', 'no storefront option and the Steam API found: storefront steam; the option wins; Steam that starts later'],
 ];
 
 // Each run gets this environment: without SteamDeck, so a run on a Steam Deck

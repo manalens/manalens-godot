@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details or install_referrer
+##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details, install_referrer, game_updated, editor_build or steam_storefront
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -729,6 +729,9 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"store_app_id": _store_app_id_mode(result)
 		"device_details": _device_details_mode(result)
 		"install_referrer": await _install_referrer_mode(result)
+		"game_updated": _game_updated_mode(result)
+		"editor_build": _editor_build_mode(result)
+		"steam_storefront": _steam_storefront_mode(result)
 		_: _failures.append("unknown mode %s" % mode)
 
 
@@ -2306,3 +2309,220 @@ func _referrer_state() -> String:
 	if cfg.load("user://manalens.cfg") != OK:
 		return ""
 	return String(cfg.get_value("install_referrer", "state", ""))
+
+
+## The tests run with the editor binary, so OS.has_feature("editor") is true.
+## A test is a game run unless its mode sets _editor_run (P-2978). Here, below
+## _fixtures(), so the fixture stacks keep their line numbers.
+func _init() -> void:
+	ManalensScript._editor_run = false
+
+
+const ManalensScript := preload("res://addons/manalens/manalens.gd")
+
+
+## game_updated (P-2978): at launch, after game_open, when the saved
+## app_version or build is not the current one. previous_version and
+## previous_build are the saved values (an empty one is left out). Never on
+## the first open or in an editor run; editor runs do not change the saved
+## values. Not on a quiet server build. Waits for consent. On disk at once.
+## Needs no network.
+func _game_updated_mode(result: Dictionary) -> void:
+	_fresh()
+	# 1. The first open: no game_updated; the values are saved.
+	var first = _updated_launch({"app_version": "1.0.0", "build": "100"})
+	_check(first == null, "game_updated: sent on the first open: %s" % [first])
+	_check(_saved_app() == ["1.0.0", "100"], "game_updated: the first open did not save the values: %s" % [_saved_app()])
+	# 2. The same values: no event.
+	var same = _updated_launch({"app_version": "1.0.0", "build": "100"})
+	_check(same == null, "game_updated: sent with the same values: %s" % [same])
+	# 3. A new version and build: one game_updated right after game_open, on disk.
+	var sdk = _updated_sdk({"app_version": "1.1.0", "build": "101"})
+	var names := _queued_names(sdk)
+	result["update_names"] = names
+	_check(names.count("game_updated") == 1 and names.find("game_updated") == names.find("game_open") + 1, "game_updated: not once right after game_open: %s" % [names])
+	var event = _last_named(sdk, "game_updated")
+	result["game_updated"] = event
+	var props: Dictionary = event.properties if event != null else {}
+	_check(props == {"previous_version": "1.0.0", "previous_build": "100"}, "game_updated: wrong properties: %s" % [props])
+	if event != null:
+		_check(event.context.app.get("app_version", "") == "1.1.0" and event.context.app.get("build", "") == "101", "game_updated: the context has not the new values: %s" % [event.context.app])
+	var disk = JSON.parse_string(FileAccess.get_file_as_string("user://manalens_queue.json"))
+	_check(typeof(disk) == TYPE_ARRAY and JSON.stringify(disk).contains("\"game_updated\""), "game_updated: not on disk at once")
+	_check(_saved_app() == ["1.1.0", "101"], "game_updated: the new values were not saved: %s" % [_saved_app()])
+	_stop(sdk)
+	sdk._queue.clear()
+	sdk.queue_free()
+	DirAccess.remove_absolute("user://manalens_queue.json")
+	# 4. Only the build changes: both previous values are sent.
+	var build_only = _updated_launch({"app_version": "1.1.0", "build": "102"})
+	_check(build_only != null and build_only.properties == {"previous_version": "1.1.0", "previous_build": "101"}, "game_updated: a new build only: %s" % [build_only])
+	# 5. An empty saved value is left out.
+	var no_version = _updated_launch({"app_version": "", "build": "200"})
+	_check(no_version != null and no_version.properties == {"previous_version": "1.1.0", "previous_build": "102"}, "game_updated: version removed: %s" % [no_version])
+	var empty_previous = _updated_launch({"app_version": "2.0.0", "build": "200"})
+	_check(empty_previous != null and empty_previous.properties == {"previous_build": "200"}, "game_updated: the empty previous_version was sent: %s" % [empty_previous])
+	# 6. An editor run: no event, and the saved values do not change.
+	ManalensScript._editor_run = true
+	var editor = _updated_launch({"app_version": "3.0.0", "build": "300"})
+	ManalensScript._editor_run = false
+	_check(editor == null, "game_updated: sent in an editor run: %s" % [editor])
+	_check(_saved_app() == ["2.0.0", "200"], "game_updated: an editor run changed the saved values: %s" % [_saved_app()])
+	var after_editor = _updated_launch({"app_version": "3.0.0", "build": "300"})
+	_check(after_editor != null and after_editor.properties == {"previous_version": "2.0.0", "previous_build": "200"}, "game_updated: wrong values after an editor run: %s" % [after_editor])
+	# 7. Consent: nothing before set_consent(true), then game_updated.
+	var waiting = _updated_sdk({"app_version": "3.1.0", "build": "310", "consent_required": true})
+	_check(waiting._queue.is_empty(), "game_updated: events before consent")
+	_check(_saved_app() == ["3.0.0", "300"], "game_updated: the values were saved before consent")
+	waiting.set_consent(true)
+	var consented = _last_named(waiting, "game_updated")
+	_check(consented != null and consented.properties == {"previous_version": "3.0.0", "previous_build": "300"}, "game_updated: not sent after consent: %s" % [consented])
+	_stop(waiting)
+	waiting._queue.clear()
+	waiting.queue_free()
+	DirAccess.remove_absolute("user://manalens_queue.json")
+	# 8. A quiet server build: no event, but the values are saved.
+	var quiet = _updated_launch({"app_version": "4.0.0", "build": "400", "track_server_builds": false})
+	_check(quiet == null, "game_updated: sent on a quiet server build: %s" % [quiet])
+	_check(_saved_app() == ["4.0.0", "400"], "game_updated: a server build did not save the values: %s" % [_saved_app()])
+	# 9. A new install (no anonymous ID) with old saved values: the first open, no event.
+	var cfg := ConfigFile.new()
+	cfg.load("user://manalens.cfg")
+	cfg.erase_section("identity")
+	cfg.save("user://manalens.cfg")
+	var reinstall = _updated_launch({"app_version": "5.0.0", "build": "500"})
+	_check(reinstall == null, "game_updated: sent on a first open with old values: %s" % [reinstall])
+	_fresh()
+
+
+## A launch with these options (flush_at 50, no sends): the SDK, still running.
+func _updated_sdk(values: Dictionary):
+	var sdk = load("res://fixture_sdk.gd").new()
+	add_child(sdk)
+	var options := {"flush_at": 50}
+	options.merge(values, true)
+	sdk.init(_fixture_options(OFFLINE_ENDPOINT, options))
+	return sdk
+
+
+## A launch, then a normal quit with the queue cleared (the next launch starts
+## with an empty queue): the game_updated event of the launch, or null.
+func _updated_launch(values: Dictionary):
+	var sdk = _updated_sdk(values)
+	var event = _last_named(sdk, "game_updated")
+	_check(_queued_names(sdk).count("game_updated") <= 1, "game_updated: more than one in a launch")
+	_stop(sdk)
+	sdk._queue.clear()
+	sdk.queue_free()
+	if FileAccess.file_exists("user://manalens_queue.json"):
+		DirAccess.remove_absolute("user://manalens_queue.json")
+	return event
+
+
+## The [app] values in the state file: [app_version, build].
+func _saved_app() -> Array:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://manalens.cfg") != OK:
+		return []
+	return [String(cfg.get_value("app", "app_version", "<none>")), String(cfg.get_value("app", "build", "<none>"))]
+
+
+## editor_build (P-2978): in an editor run, context.app.build is editor_build
+## (default "dev") in place of build; an empty editor_build means build. A game
+## run always sends build. The Project Setting keeps an empty value. Needs no
+## network.
+func _editor_build_mode(result: Dictionary) -> void:
+	const Settings := preload("res://addons/manalens/settings.gd")
+	ManalensScript._editor_run = true
+	_check(_builds({"build": "571"}) == ["dev"], "editor_build: the default is not dev on every event: %s" % [_builds({"build": "571"})])
+	_check(_builds({"build": "571", "editor_build": "qa-editor"}) == ["qa-editor"], "editor_build: the option was not used")
+	_check(_builds({"build": "571", "editor_build": ""}) == ["571"], "editor_build: empty did not mean build")
+	_check(_builds({"editor_build": "dev"}) == ["dev"], "editor_build: not sent without a build")
+	_check(_builds({"build": "571", "editor_build": "bad/label"}) == ["571"], "editor_build: a bad label was sent")
+	ManalensScript._editor_run = false
+	result["game_builds"] = _builds({"build": "571"})
+	_check(_builds({"build": "571"}) == ["571"], "editor_build: a game run sent the editor build")
+	_check(_builds({"build": "571", "editor_build": "qa-editor"}) == ["571"], "editor_build: a game run sent the editor build option")
+	_check(_builds({}) == [""], "editor_build: a game run without a build sent one")
+	# Project Settings: the default is dev; an empty value is kept (it means build).
+	_check(Settings.options().get("editor_build", "") == "dev", "editor_build: the Project Setting default is not dev: %s" % [Settings.options()])
+	ProjectSettings.set_setting(Settings.PREFIX + "editor_build", "")
+	_check(Settings.options().has("editor_build") and Settings.options().editor_build == "", "editor_build: an empty Project Setting was left out")
+	ProjectSettings.set_setting(Settings.PREFIX + "editor_build", null)
+	_fresh()
+
+
+## A fresh launch with these options: the distinct context.app.build values
+## ("" for none) of its events.
+func _builds(values: Dictionary) -> Array:
+	_fresh()
+	var sdk = _updated_sdk(values)
+	sdk.track("build_event")
+	var out := []
+	for entry in sdk._queue:
+		var value := String(entry.event.context.app.get("build", ""))
+		if not out.has(value):
+			out.append(value)
+	_check(sdk._queue.size() >= 3, "editor_build: expected session_start, game_open and build_event")
+	_stop(sdk)
+	sdk.queue_free()
+	return out
+
+
+## steam_storefront (P-2978): with no storefront option, the storefront is
+## steam when the SDK finds the Steam API (the same read as store_app_id). The
+## option wins. Needs no network.
+func _steam_storefront_mode(result: Dictionary) -> void:
+	# 1. No Steam: no storefront.
+	_check(_storefronts({}) == [""], "steam_storefront: a storefront without Steam")
+	var steam = load("res://fake_steam.gd").new()
+	steam.app_id = 480
+	Engine.register_singleton("Steam", steam)
+	# 2. Steam running: steam on every event, game_open first.
+	result["with_steam"] = _storefronts({})
+	_check(_storefronts({}) == ["steam"], "steam_storefront: not steam on every event: %s" % [_storefronts({})])
+	# 3. The option wins.
+	_check(_storefronts({"storefront": "itch"}) == ["itch"], "steam_storefront: Steam won over the option")
+	# 4. A store_app_id option: Steam is still read for the storefront; the option App ID stays.
+	_fresh()
+	var manual = _app_id_sdk({"store_app_id": "1234560"})
+	_check(_queue_storefronts(manual) == ["steam"] and _queue_app_ids(manual) == ["1234560"], "steam_storefront: with store_app_id: %s %s" % [_queue_storefronts(manual), _queue_app_ids(manual)])
+	_stop(manual)
+	manual.queue_free()
+	# 5. Steam starts after the SDK: a later tick sets it.
+	_fresh()
+	steam.app_id = 0
+	var slow = _app_id_sdk({})
+	_check(_queue_storefronts(slow) == [""], "steam_storefront: a storefront with App ID 0")
+	steam.app_id = 480
+	slow._on_tick()
+	_check(slow._context().app.get("storefront", "") == "steam", "steam_storefront: not set after Steam started")
+	_stop(slow)
+	slow.queue_free()
+	# 6. Steam not running: no storefront.
+	steam.running = false
+	_check(_storefronts({}) == [""], "steam_storefront: a storefront while Steam is not running")
+	Engine.unregister_singleton("Steam")
+	steam.free()
+	_fresh()
+
+
+## The distinct storefront values ("" for none) of the events in the queue.
+func _queue_storefronts(sdk) -> Array:
+	var out := []
+	for entry in sdk._queue:
+		var value := String(entry.event.context.app.get("storefront", ""))
+		if not out.has(value):
+			out.append(value)
+	return out
+
+
+## A fresh launch with these options: the storefront values it sent.
+func _storefronts(values: Dictionary) -> Array:
+	_fresh()
+	var sdk = _app_id_sdk(values)
+	var out := _queue_storefronts(sdk)
+	_check(sdk._queue.size() >= 3, "steam_storefront: expected session_start, game_open and app_id_event")
+	_stop(sdk)
+	sdk.queue_free()
+	return out

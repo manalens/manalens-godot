@@ -14,7 +14,7 @@ extends Node
 ##
 ## Identity: a persistent anonymous UUID in `user://manalens.cfg`.
 ## Sessions rotate after 30 minutes without focus or events. `game_open`,
-## `session_start` and `session_end` are automatic. Events are batched, kept in
+## `game_updated`, `session_start` and `session_end` are automatic. Events are batched, kept in
 ## an offline file queue (`user://manalens_queue.json`, at most 1000
 ## events and 7 days), and retried with backoff.
 ##
@@ -41,7 +41,7 @@ signal send_failed(status: int, dropped: int)
 signal steam_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
-const LIBRARY_VERSION := "0.12.2"
+const LIBRARY_VERSION := "0.13.0"
 const CONFIG_PATH := "user://manalens.cfg"
 const QUEUE_PATH := "user://manalens_queue.json"
 ## The hang that the watchdog thread saw while the main thread was stuck
@@ -133,6 +133,13 @@ var _options := {
 	"endpoint": "",
 	"app_version": "",
 	"build": "",
+	## The build label of editor runs (P-2978): a run from the Godot editor
+	## (the `editor` feature tag) sends this as context.app.build in place of
+	## `build`, so you can filter editor runs out. Empty: use `build`. An
+	## exported game always uses `build`.
+	"editor_build": "dev",
+	## Empty: `steam` when the SDK finds the Steam API (the GodotSteam addon
+	## with Steam running, as for store_app_id). A value here wins.
 	"storefront": "",
 	## The store's app ID of this build (P-2905), as text: only digits, at
 	## most 10 (a Steam App ID such as "1234560"). A demo has its own Steam
@@ -210,6 +217,11 @@ var _install_referrer_plugin: Object = null  # the plugin that the SDK waits for
 var _install_referrer_sent_pending := false  # "sent" waits until the queue with the event is on disk
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
+## true in a run from the Godot editor (the `editor` feature tag): Play in the
+## editor, or the editor binary with --path. An exported game is never an
+## editor run. Editor runs send editor_build and no game_updated. The headless
+## tests set it to false, because they run with the editor binary.
+static var _editor_run := OS.has_feature("editor")
 ## true when init() ran with enabled = false: every call is a no-op.
 var _disabled := false
 ## The config file exists but could not be read: it may hold an opt-out, so
@@ -294,7 +306,7 @@ var _frame_noise_re := RegEx.create_from_string("^\\[\\d+\\]\\s*|0x[0-9A-Fa-f]+|
 # Public API ------------------------------------------------------------------
 
 ## Start the SDK. Keys: publishable_key, endpoint (required); enabled, app_version, build,
-## storefront, store_app_id, platform, auto_identify, consent_required, flush_interval_s, flush_at, max_queue,
+## editor_build, storefront, store_app_id, platform, auto_identify, consent_required, flush_interval_s, flush_at, max_queue,
 ## handle_quit, quit_timeout_s, capture_engine_errors, capture_warnings,
 ## max_auto_errors_per_session, capture_crash_stacks, hang_threshold_seconds,
 ## track_server_builds, debug. The values of Project Settings >
@@ -332,6 +344,7 @@ func init(options: Dictionary = {}) -> void:
 	_options.max_queue = maxi(int(_options.max_queue), int(_options.flush_at))
 	_check_label("app_version", 32)
 	_check_label("build", 64)
+	_check_label("editor_build", 64)
 	if String(_options.storefront) != "" and not STOREFRONTS.has(String(_options.storefront)):
 		push_warning("Manalens: storefront must be one of %s; ignored" % [STOREFRONTS])
 		_options.storefront = ""
@@ -344,7 +357,8 @@ func init(options: Dictionary = {}) -> void:
 	_auto_identify_tries = AUTO_IDENTIFY_TRIES if String(_options.auto_identify) != "" else 0
 	_steam_link_tries = AUTO_IDENTIFY_TRIES if bool(_options.steam_link) else 0
 	_store_app_id = _store_app_id_option()
-	_store_app_id_tries = 0 if _store_app_id != "" else AUTO_IDENTIFY_TRIES
+	# Read Steam for the App ID, or for the storefront when none is set.
+	_store_app_id_tries = 0 if _store_app_id != "" and String(_options.storefront) != "" else AUTO_IDENTIFY_TRIES
 	_try_store_app_id()
 	_initialized = true
 	# Steam sets SteamDeck=1 on a Steam Deck (SteamOS or Windows). platform does not change.
@@ -1050,6 +1064,7 @@ func _start_identity() -> void:
 	_start_session(now)
 	if not _server_quiet:
 		_enqueue(_build("track", "game_open", {"is_first_open": first_open, "first_open_at": String(_cfg.get_value("identity", "first_open_at", _iso(now)))}))
+	_check_game_updated(first_open)
 	_save_cfg()
 	# Write game_open (the install signal) and game_crash to disk before
 	# any send: a process killed before the next save would lose them.
@@ -1074,6 +1089,31 @@ func _start_identity() -> void:
 	_try_steam_link.call_deferred()
 	_try_install_referrer()
 	flush()
+
+
+## game_updated (P-2978): the app_version or build is not the one of the last
+## launch. Sent after game_open and under the same rules (after consent, not on
+## a quiet server build). Never on the first open, and never in an editor run.
+## previous_version and previous_build are the saved values; an empty one is
+## left out, and with both empty there is no event. Then the current values
+## are saved in the [app] section of the state file. An editor run does not
+## change the saved values.
+func _check_game_updated(first_open: bool) -> void:
+	if _editor_run:
+		return
+	var version := String(_options.app_version)
+	var build := String(_options.build)
+	var previous_version := String(_cfg.get_value("app", "app_version", ""))
+	var previous_build := String(_cfg.get_value("app", "build", ""))
+	if not first_open and not _server_quiet and (previous_version != "" or previous_build != "") and (previous_version != version or previous_build != build):
+		var props := {}
+		if previous_version != "":
+			props["previous_version"] = previous_version
+		if previous_build != "":
+			props["previous_build"] = previous_build
+		_enqueue(_build("track", "game_updated", props))
+	_cfg.set_value("app", "app_version", version)
+	_cfg.set_value("app", "build", build)
 
 
 ## auto_identify = "steam" (P-2513): identify the player by a salted hash of
@@ -1222,12 +1262,13 @@ func _store_app_id_option() -> String:
 
 
 ## No store_app_id option: read the Steam App ID of this build (GodotSteam
-## getAppID(), SteamUtils()->GetAppID()). Needs the GodotSteam addon and a
-## running Steam client; without them it does nothing. The game may start
-## Steam after the SDK: tried again on the flush timer, as auto_identify.
-## Only the App ID is read.
+## getAppID(), SteamUtils()->GetAppID()). No storefront option: a Steam App ID
+## means the Steam API is there, so the storefront is `steam` (P-2978). Needs
+## the GodotSteam addon and a running Steam client; without them it does
+## nothing. The game may start Steam after the SDK: tried again on the flush
+## timer, as auto_identify. Only the App ID is read.
 func _try_store_app_id() -> void:
-	if _store_app_id_tries <= 0 or _store_app_id != "":
+	if _store_app_id_tries <= 0:
 		return
 	_store_app_id_tries -= 1
 	if not Engine.has_singleton("Steam"):
@@ -1243,9 +1284,13 @@ func _try_store_app_id() -> void:
 	if typeof(id) != TYPE_INT or int(id) <= 0:
 		return  # 0: Steam is not started yet.
 	var text := String.num_int64(int(id))
-	if valid_store_app_id(text):
+	if not valid_store_app_id(text):
+		return
+	_store_app_id_tries = 0
+	if _store_app_id == "":
 		_store_app_id = text
-		_store_app_id_tries = 0
+	if String(_options.storefront) == "":
+		_options.storefront = "steam"
 
 
 ## true when the text can be context.app.store_app_id: 1 to 10 ASCII digits.
@@ -1320,7 +1365,7 @@ func _save_session() -> void:
 	_cfg.set_value("session", "last_activity_at", _last_activity_at)
 	_cfg.set_value("session", "focused", _focused)
 	_cfg.set_value("session", "exited", false)
-	_cfg.set_value("session", "build", String(_options.build))
+	_cfg.set_value("session", "build", _app_build())
 	_cfg.set_value("session", "app_version", String(_options.app_version))
 	_save_cfg()
 
@@ -1445,9 +1490,12 @@ func _build(type: String, event: String, properties: Dictionary, at: float = -1.
 func _context() -> Dictionary:
 	var platform := String(_options.platform)
 	var app := {"platform": platform if platform != "" else _platform(), "engine": "godot"}
-	for key in ["app_version", "build", "storefront"]:
+	for key in ["app_version", "storefront"]:
 		if String(_options[key]) != "":
 			app[key] = String(_options[key])
+	var build := _app_build()
+	if build != "":
+		app["build"] = build
 	if _device != "":
 		app["device"] = _device
 	if _store_app_id != "":
@@ -1473,6 +1521,14 @@ func _context() -> Dictionary:
 	if not _system.is_empty():
 		context["system"] = _system.duplicate()
 	return context
+
+
+## context.app.build: editor_build in an editor run (when it is not empty),
+## else the build option.
+func _app_build() -> String:
+	if _editor_run and String(_options.editor_build) != "":
+		return String(_options.editor_build)
+	return String(_options.build)
 
 
 ## The raw device values from the engine (sdks/SPEC.md "Device details",

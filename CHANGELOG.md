@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0 (2026-12-04)
+
+- `game_updated` (P-2978): at launch, after `game_open`, the SDK sends `game_updated` when the saved `app_version` or `build` is not the current one. It has `previous_version` and `previous_build`, the values of the last launch; an empty value is left out, and with no saved value there is no event. It follows the rules of `game_open`: after consent, not on a dedicated server build without `track_server_builds`, and written to disk at once. Never on the first open, and never in an editor run. Then the SDK saves the current values in the new `[app]` section of `user://manalens.cfg`. An editor run does not change the saved values. The first launch with this version saves the values and sends no `game_updated`.
+- Editor build (P-2978): new option and Project Setting `editor_build`, default `"dev"`. In an editor run (`OS.has_feature("editor")`: Play in the editor, or the editor binary with `--path`), `context.app.build` is the editor build in place of `build`, so you can filter editor runs out with no change to `build`. An empty `editor_build` sends `build`. An exported game always sends `build`. The same as **Editor Build** in the Unreal SDK. The `previous_build` of `game_crash` is the build that the crashed run sent.
+- Storefront `steam` (P-2978): with no `storefront` option, when the SDK finds the Steam API (the GodotSteam addon with Steam running, where it reads the Steam App ID for `store_app_id`), the storefront is `steam`. Steam is also read for this when `store_app_id` is set. A value that you set always wins.
+- Tests: new modes `game_updated`, `editor_build`, and `steam_storefront`. The headless tests run with the editor binary, so `test_project/main.gd` marks them as game runs. The fixtures add `game_updated` to the second launch (`previous_version` `1.4.0`, `previous_build` `571`), after `game_open`, and the library version.
+
 ## 0.12.2 (2026-12-04)
 
 - `context.system.memory_mb` is now rounded down (was rounded to the nearest MB), as in the Unity and Unreal SDKs. Memory under 1 MB is left out.
