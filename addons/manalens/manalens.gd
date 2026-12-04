@@ -106,6 +106,8 @@ const ERROR_WINDOW_MS := 10000
 const ERROR_WINDOW_MAX := 20
 const AUTO_ERRORS_PER_FRAME := 5
 const BREADCRUMBS := 20
+## get_recent_events() keeps the JSON of this many queued events.
+const RECENT_COUNT := 20
 ## The collector keeps string properties up to 1024 characters.
 const MAX_STRING := 1024
 ## The collector refuses properties or traits with more keys, or with more
@@ -272,6 +274,8 @@ var _closing := false
 var _before_send := Callable()
 var _in_before_send := false
 var _breadcrumbs: Array = []  # the last event names, oldest first
+var _recent: Array[String] = []  # the JSON of the last queued events, oldest first
+var _last_send_result := ""  # get_last_send_result()
 var _error_seen := {}  # fingerprint -> ticks (ms) of the last send
 var _error_times: Array = []  # ticks (ms) of the errors sent in the last 10 s
 var _auto_errors := 0  # automatic errors sent in this session
@@ -763,6 +767,7 @@ func set_consent(granted: bool) -> void:
 		_cfg.erase_section("session")
 	_save_cfg()
 	_queue.clear()
+	_recent.clear()
 	_install_referrer_sent_pending = false
 	if _store_exists(QUEUE_PATH):
 		_store_remove(QUEUE_PATH)
@@ -889,6 +894,27 @@ func get_queue_size() -> int:
 
 func is_sending() -> bool:
 	return _sending
+
+
+## true when the SDK records events: init() was called, `enabled` is true, and
+## consent was given or is not required. false before init(), when `enabled`
+## is false, before consent in consent mode, and after set_consent(false).
+func is_tracking() -> bool:
+	return _identity_active
+
+
+## The result of the last send, for example "HTTP 202: 12 events stored" or
+## "network error: kept in the queue, sent again later". "" before the first
+## answer.
+func get_last_send_result() -> String:
+	return _last_send_result
+
+
+## The JSON of the last 20 queued events, oldest first. Sent events stay in
+## the list. set_consent(false) clears it. Use it to check your events while
+## you test.
+func get_recent_events() -> Array[String]:
+	return _recent.duplicate()
 
 
 # Lifecycle -------------------------------------------------------------------
@@ -1776,6 +1802,9 @@ func _enqueue(entry: Dictionary) -> bool:
 		_queue = _queue.slice(overflow)
 		send_failed.emit(0, overflow)
 	_queue_dirty = true
+	_recent.append(JSON.stringify(entry.event))
+	if _recent.size() > RECENT_COUNT:
+		_recent.pop_front()
 	if _options.debug:
 		print("Manalens: queued %s %s" % [entry.event.type, entry.event.get("event", "")])
 	if _queue.size() >= int(_options.flush_at):
@@ -1944,6 +1973,7 @@ func _on_request_completed(result: int, code: int, headers: PackedStringArray, _
 		# failure: no backoff, and the failure counter does not change.
 		_batch_limit = maxi(1, floori(count / 2.0))
 		push_warning("Manalens: 413: batch of %d events too large, sending %d" % [count, _batch_limit])
+		_last_send_result = "HTTP 413: batch of %d events too large, sent again in batches of %d" % [count, _batch_limit]
 		_in_flight.clear()
 		_sending = false
 		flushed.emit(0, false)
@@ -1953,6 +1983,8 @@ func _on_request_completed(result: int, code: int, headers: PackedStringArray, _
 	# Immutable and web SDKs do). A 413 for 1 event is dropped too. Network
 	# errors and 5xx stay and back off.
 	var rejected := result == HTTPRequest.RESULT_SUCCESS and code >= 400 and code < 500 and code != 408 and code != 429
+	var dropped := 0  # refused events of an accepted batch
+	var why := ""  # the refusal reason for get_last_send_result()
 	if ok:
 		_batch_limit = 0
 		if not _first_batch_accepted:
@@ -1969,14 +2001,15 @@ func _on_request_completed(result: int, code: int, headers: PackedStringArray, _
 		_backoff_until = 0.0
 		if rejected:
 			# Dropped, not sent again: the same batch would be refused again.
-			var reason := _refusal_reason(_body)
-			push_warning("Manalens: collector refused %d events (HTTP %d)%s; they are dropped" % [count, code, "" if reason == "" else " " + reason])
+			why = _refusal_reason(_body)
+			push_warning("Manalens: collector refused %d events (HTTP %d)%s; they are dropped" % [count, code, "" if why == "" else " " + why])
 			send_failed.emit(code, count)
 		else:
 			# An accepted batch can still list refused events (P-2787). They are
 			# not sent again: the same events would be refused again.
 			var refused := _refused_in_accepted(_body)
-			var dropped := mini(count, int(refused.count))
+			dropped = mini(count, int(refused.count))
+			why = refused.reason
 			if dropped > 0:
 				push_warning("Manalens: collector refused %d of %d events (HTTP %d)%s; they are dropped" % [dropped, count, code, "" if refused.reason == "" else " " + refused.reason])
 				send_failed.emit(code, dropped)
@@ -1987,10 +2020,23 @@ func _on_request_completed(result: int, code: int, headers: PackedStringArray, _
 		# Wait at least what the collector asks for (Retry-After on a 429 or 503), at most 1 hour.
 		var wait := _retry_wait(delay * randf_range(0.5, 1.0), headers, _now())
 		_backoff_until = _now() + wait
+		if result == HTTPRequest.RESULT_SUCCESS:
+			why = _refusal_reason(_body)
 		if _options.debug:
 			print("Manalens: send failed (result %d, HTTP %d); retry in %.0f s" % [result, code, wait])
 	_in_flight.clear()
 	_sending = false
+	# The same text as LastSendResult in the Unity SDK.
+	if result != HTTPRequest.RESULT_SUCCESS:
+		_last_send_result = "network error: kept in the queue, sent again later"
+	elif ok:
+		_last_send_result = "HTTP %d: %d events stored" % [code, count]
+		if dropped > 0:
+			_last_send_result += ", %d refused%s" % [dropped, "" if why == "" else " (%s)" % why]
+	elif rejected:
+		_last_send_result = "HTTP %d%s: %d events dropped" % [code, "" if why == "" else " " + why, count]
+	else:
+		_last_send_result = "HTTP %d%s: kept in the queue, sent again later" % [code, "" if why == "" else " " + why]
 	_save_queue()
 	flushed.emit(count if ok else 0, ok)
 	if (ok or rejected) and not _queue.is_empty():

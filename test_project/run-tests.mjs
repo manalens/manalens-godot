@@ -50,6 +50,7 @@ const OFFLINE_MODES = [
   ['game_updated', 'game_updated after game_open when the saved app_version or build changed: not on the first open, not in an editor run (no save there), not on a quiet server build, after consent, on disk'],
   ['editor_build', 'an editor run sends editor_build (default dev) as context.app.build; empty means build; a game run sends build'],
   ['steam_storefront', 'no storefront option and the Steam API found: storefront steam; the option wins; Steam that starts later'],
+  ['check_events', 'is_tracking(), get_last_send_result() and get_recent_events(): before init, disabled, consent, the last 20 events, the text of each answer, reset() and set_consent(false)'],
 ];
 
 // Each run gets this environment: without SteamDeck, so a run on a Steam Deck

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Check that events arrive (P-3042): three new functions, the same as `IsTracking`, `LastSendResult`, and `RecentEvents` in the Unity SDK.
+  - `is_tracking() -> bool` is `true` when the SDK records events. It is `false` before `init()`, when `enabled` is `false`, before consent in consent mode, and after `set_consent(false)`.
+  - `get_last_send_result() -> String` gives the result of the last send, for example `HTTP 202: 12 events stored`. It is `""` before the first answer. Other texts: `HTTP 202: 11 events stored, 1 refused (INVALID_EVENT)`, `HTTP 400 <reason>: 12 events dropped`, `HTTP 503: kept in the queue, sent again later`, `HTTP 413: batch of 20 events too large, sent again in batches of 10`, and `network error: kept in the queue, sent again later`.
+  - `get_recent_events() -> Array[String]` gives the JSON of the last 20 queued events, oldest first. Sent events stay in the list. `set_consent(false)` clears it. `reset()` does not clear it. Events that a past launch left in the queue file are not in the list.
+- Tests: a new mode `check_events` (before `init()`, `enabled = false`, consent mode, the last 20 events, the text of each answer, `reset()`, and `set_consent(false)`). The fake transport of `test_project/batch_sdk.gd` can now give a network error and a response body.
+
 ## 0.13.0 (2026-12-04)
 
 - `game_updated` (P-2978): at launch, after `game_open`, the SDK sends `game_updated` when the saved `app_version` or `build` is not the current one. It has `previous_version` and `previous_build`, the values of the last launch; an empty value is left out, and with no saved value there is no event. It follows the rules of `game_open`: after consent, not on a dedicated server build without `track_server_builds`, and written to disk at once. Never on the first open, and never in an editor run. Then the SDK saves the current values in the new `[app]` section of `user://manalens.cfg`. An editor run does not change the saved values. The first launch with this version saves the values and sends no `game_updated`.

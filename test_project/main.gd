@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details, install_referrer, game_updated, editor_build or steam_storefront
+##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details, install_referrer, game_updated, editor_build, steam_storefront or check_events
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -732,6 +732,7 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"game_updated": _game_updated_mode(result)
 		"editor_build": _editor_build_mode(result)
 		"steam_storefront": _steam_storefront_mode(result)
+		"check_events": await _check_events_mode(result)
 		_: _failures.append("unknown mode %s" % mode)
 
 
@@ -1537,6 +1538,118 @@ func _batch_413_mode(result: Dictionary) -> void:
 	_check(bad.requests.size() == 1 and bad.failed == [[400, 4]] and bad.get_queue_size() == 0, "batch_413: a 400 did not drop the batch: %s %s" % [bad.requests.size(), bad.failed])
 	_stop(bad)
 	bad.queue_free()
+	_fresh()
+
+
+## check_events: is_tracking(), get_last_send_result() and get_recent_events()
+## (P-3042), with the semantics of IsTracking, LastSendResult and RecentEvents
+## in the Unity SDK. With a fake transport. Needs no network.
+func _check_events_mode(result: Dictionary) -> void:
+	# 1. Before init(): not tracking, no result, no events.
+	_fresh()
+	var before = load("res://batch_sdk.gd").new()
+	add_child(before)
+	_check(not before.is_tracking(), "check_events: tracking before init()")
+	_check(before.get_last_send_result() == "", "check_events: a send result before init(): %s" % before.get_last_send_result())
+	_check(before.get_recent_events().is_empty(), "check_events: recent events before init()")
+	before.queue_free()
+
+	# 2. enabled = false: not tracking, and track() adds nothing.
+	_fresh()
+	var off = load("res://batch_sdk.gd").new()
+	add_child(off)
+	off.init(_fixture_options(OFFLINE_ENDPOINT, {"enabled": false}))
+	off.track("check_event")
+	_check(not off.is_tracking(), "check_events: tracking with enabled = false")
+	_check(off.get_recent_events().is_empty(), "check_events: recent events with enabled = false")
+	off.queue_free()
+
+	# 3. Consent mode: nothing before consent; set_consent(true) starts it.
+	_fresh()
+	var consent = load("res://batch_sdk.gd").new()
+	add_child(consent)
+	consent.init(_fixture_options(OFFLINE_ENDPOINT, {"consent_required": true, "flush_at": 50}))
+	consent.track("check_event")
+	_check(not consent.is_tracking(), "check_events: tracking before consent")
+	_check(consent.get_recent_events().is_empty(), "check_events: recent events before consent")
+	consent.set_consent(true)
+	_check(consent.is_tracking(), "check_events: not tracking after set_consent(true)")
+	var names: Array = consent.get_recent_events().map(func(json): return String(JSON.parse_string(json).get("event", "")))
+	result["after_consent"] = names
+	_check(names.has("game_open") and not names.has("check_event"), "check_events: wrong recent events after consent: %s" % [names])
+	_stop(consent)
+	consent.queue_free()
+
+	# 4. The last 20 queued events, oldest first, as the JSON of the event.
+	var made: Array = await _batch_sdk(25, {"flush_at": 50})
+	var sdk = made[0]
+	var ids: Array = made[1]
+	var answers: Array = []
+	sdk.flushed.connect(func(_sent: int, _ok: bool): answers.append(sdk.get_last_send_result()))
+	_check(sdk.is_tracking(), "check_events: not tracking after init()")
+	_check(sdk.get_last_send_result() == "", "check_events: a send result before the first send: %s" % sdk.get_last_send_result())
+	var recent: Array = sdk.get_recent_events()
+	var recent_ids: Array = recent.map(func(json): return String(JSON.parse_string(json).message_id))
+	_check(recent.size() == 20, "check_events: expected 20 recent events, got %d" % recent.size())
+	_check(recent_ids == ids.slice(5), "check_events: the recent events are not the last 20 queued, oldest first")
+	var last = JSON.parse_string(recent[-1])
+	_check(typeof(last) == TYPE_DICTIONARY and last.get("event") == "batch_event" and last.get("properties", {}).get("i") == 24.0, "check_events: the newest recent event is not the JSON of the last event: %s" % recent[-1])
+	recent.clear()
+	_check(sdk.get_recent_events().size() == 20, "check_events: get_recent_events() returned the inner array")
+
+	# 5. The text of each answer, as LastSendResult in the Unity SDK.
+	sdk.responses = [202]
+	await _batch_send(sdk, 1)
+	_check(sdk.get_last_send_result() == "HTTP 202: 25 events stored", "check_events: 202: %s" % sdk.get_last_send_result())
+	_check(sdk.get_recent_events().size() == 20, "check_events: the recent events were cleared by a send")
+	var cases := [
+		[202, "{\"accepted\":1,\"rejected\":1,\"errors\":[{\"code\":\"INVALID_EVENT\"}]}", "HTTP 202: 1 events stored, 1 refused (INVALID_EVENT)"],
+		[400, "{\"error\":{\"code\":\"INVALID_EVENT\",\"message\":\"bad event\"}}", "HTTP 400 INVALID_EVENT: bad event: 2 events dropped"],
+		[503, "", "HTTP 503: kept in the queue, sent again later"],
+		[0, "", "network error: kept in the queue, sent again later"],
+	]
+	for item in cases:
+		sdk.hold = true
+		sdk._queue.clear()
+		sdk._backoff_until = 0.0
+		sdk.track("check_event", {"case": item[0]})
+		sdk.track("check_event", {"case": item[0]})
+		sdk.responses = [item[0]]
+		sdk.bodies = [item[1]]
+		var before_requests: int = sdk.requests.size()
+		await _batch_send(sdk, before_requests + 1)
+		_check(sdk.get_last_send_result() == item[2], "check_events: HTTP %d: expected \"%s\", got \"%s\"" % [item[0], item[2], sdk.get_last_send_result()])
+	# A 413 for 2 events: the split text, then the answer of the half.
+	sdk.hold = true
+	sdk._queue.clear()
+	sdk._backoff_until = 0.0
+	sdk._failures = 0
+	sdk.track("check_event")
+	sdk.track("check_event")
+	answers.clear()
+	sdk.responses = [413, 202, 202]
+	sdk.bodies = []
+	await _batch_send(sdk, sdk.requests.size() + 3)
+	result["answers_413"] = answers
+	_check(answers.size() == 3 and answers[0] == "HTTP 413: batch of 2 events too large, sent again in batches of 1", "check_events: 413: %s" % [answers])
+	_check(sdk.get_last_send_result() == "HTTP 202: 1 events stored", "check_events: after the 413: %s" % sdk.get_last_send_result())
+
+	# 6. reset() keeps the list and tracking; set_consent(false) clears the
+	# list and stops tracking, and the last result stays.
+	sdk.reset()
+	_check(sdk.is_tracking(), "check_events: not tracking after reset()")
+	_check(sdk.get_recent_events().size() == 20, "check_events: reset() changed the recent events")
+	var text: String = sdk.get_last_send_result()
+	sdk.set_consent(false)
+	_check(not sdk.is_tracking(), "check_events: tracking after set_consent(false)")
+	_check(sdk.get_recent_events().is_empty(), "check_events: set_consent(false) kept %d recent events" % sdk.get_recent_events().size())
+	_check(sdk.get_last_send_result() == text, "check_events: set_consent(false) changed the last send result")
+	sdk.track("check_event")
+	_check(sdk.get_recent_events().is_empty(), "check_events: an event after set_consent(false) is in the list")
+	sdk.set_consent(true)
+	_check(sdk.is_tracking(), "check_events: not tracking after set_consent(true) again")
+	_stop(sdk)
+	sdk.queue_free()
 	_fresh()
 
 
