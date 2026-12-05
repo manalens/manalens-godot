@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 (2026-12-05)
 
 - itch.io link (P-2856): the SDK now links the itch.io account of the player. Manalens then marks itch.io buyers as owners with no server code. Add `scope = "profile:me"` to the `play` action in your `.itch.toml` file. The itch.io app then sets the `ITCHIO_API_KEY` environment variable. After consent, once per launch, the SDK posts this key to `<api_endpoint>/v0/link`. It waits for the first accepted event batch of the launch, plus 20 seconds, as `steam_link` does. Outside the itch.io app the SDK does nothing.
   - New option and Project Setting `itch_link`, default `true`.
