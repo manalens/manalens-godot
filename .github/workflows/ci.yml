@@ -52,7 +52,9 @@ jobs:
           VERSION=$(sed -n 's/^version="\(.*\)"$/\1/p' addons/manalens/plugin.cfg)
           # An "## Unreleased" section may sit above the newest version between releases.
           # release.yml requires the version heading at the top.
-          TOP=$(sed -n 's/^## \([^ ]*\).*/\1/p' CHANGELOG.md | grep -vx Unreleased | head -n 1)
+          TOP=$(sed -n 's/^## \([^ ]*\).*/\1/p' addons/manalens/CHANGELOG.md | grep -vx Unreleased | head -n 1)
+          # The addon carries its own copy of the license. It must match the root LICENSE.
+          cmp LICENSE addons/manalens/LICENSE || { echo "::error::addons/manalens/LICENSE differs from LICENSE"; exit 1; }
           echo "plugin.cfg: $VERSION, CHANGELOG top heading: $TOP"
           test -n "$VERSION" || { echo "::error::No version= in addons/manalens/plugin.cfg"; exit 1; }
           test "$VERSION" = "$TOP" || { echo "::error::plugin.cfg ($VERSION) and the top CHANGELOG heading ($TOP) differ"; exit 1; }

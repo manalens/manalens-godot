@@ -37,7 +37,7 @@ To change the SDK, see [CONTRIBUTING.md](CONTRIBUTING.md): how to test, how to r
 
 ## Releases
 
-Each [release](https://github.com/manalens/manalens-godot/releases) has `manalens-godot-<version>.zip` (the `addons/manalens` folder, `LICENSE`, `README.md`, and `CHANGELOG.md`), `SHA256SUMS`, and the changes from `CHANGELOG.md`. GitHub Actions builds the zip from the tagged commit and attests its build provenance. To check a download:
+Each [release](https://github.com/manalens/manalens-godot/releases) has `manalens-godot-<version>.zip` (only the `addons/manalens` folder, with its `README.md`, `LICENSE`, and `CHANGELOG.md` inside), `SHA256SUMS`, and the changes from `addons/manalens/CHANGELOG.md`. GitHub Actions builds the zip from the tagged commit and attests its build provenance. To check a download:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS

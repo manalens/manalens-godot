@@ -30,7 +30,7 @@ The script needs a JDK 17 or later and curl, not the Android SDK or Gradle: it c
 
 ## Release
 
-1. In a pull request, set the new version in `addons/manalens/plugin.cfg` (`version="X.Y.Z"`) and put a `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md` (rename `## Unreleased` if it is there). CI checks that the two are the same. Between releases, CI allows a `## Unreleased` section above the newest version; the release workflow does not.
+1. In a pull request, set the new version in `addons/manalens/plugin.cfg` (`version="X.Y.Z"`) and put a `## X.Y.Z (YYYY-MM-DD)` section at the top of `addons/manalens/CHANGELOG.md` (rename `## Unreleased` if it is there). CI checks that the two are the same. Between releases, CI allows a `## Unreleased` section above the newest version; the release workflow does not.
 2. Merge it to `main`.
 3. Tag that commit and push the tag:
 
