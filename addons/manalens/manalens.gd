@@ -39,6 +39,12 @@ signal send_failed(status: int, dropped: int)
 ## STEAM_TICKET_INVALID or STEAM_NOT_CONNECTED, or an SDK code: STEAM_TICKET
 ## (Steam gave no ticket), NETWORK_ERROR or IDENTITY_CHANGED.
 signal steam_linked(linked: bool, status: int, code: String)
+## The answer to link_itch() and the itch_link option (P-2856). `linked` is true
+## when itch.io accepted the key. `status` is the HTTP status (0 when no request
+## was made or the network failed). `code` is the API error code, such as
+## ITCH_KEY_INVALID or ITCH_NOT_CONNECTED, or an SDK code: NETWORK_ERROR,
+## CONSENT_REQUIRED or IDENTITY_CHANGED.
+signal itch_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
 const LIBRARY_VERSION := "0.15.1"
@@ -92,6 +98,9 @@ const STEAM_RESULT_OK := 1
 ## so the collector has stored the install's events before the link: the
 ## server trusts a link only when the install has its own events before it.
 const STEAM_LINK_DELAY_S := 20.0
+## itch_link: the environment variable that the itch.io app sets when it
+## launches a game whose .itch.toml action has `scope = "profile:me"`.
+const ITCH_KEY_ENV := "ITCHIO_API_KEY"
 ## Project Settings > Manalens (publishable_key, endpoint, auto_init, ...).
 const Settings := preload("res://addons/manalens/settings.gd")
 const SEVERITIES := ["debug", "info", "warning", "error", "critical"]
@@ -165,6 +174,14 @@ var _options := {
 	## merge installs). Needs the GodotSteam addon and a running Steam client;
 	## without them it does nothing. Off by default. See link_steam().
 	"steam_link": false,
+	## true: after consent, link the itch.io account once per launch (P-2856):
+	## the SDK posts the ITCHIO_API_KEY environment variable to
+	## <api_endpoint>/v0/link. The itch.io app sets it only when the game's
+	## .itch.toml action has `scope = "profile:me"`. Without it the SDK does
+	## nothing. Like steam_link it waits for the first accepted batch of the
+	## launch, plus 20 seconds. The key is never logged, saved or put in an
+	## event. See link_itch().
+	"itch_link": true,
 	## The API URL for link_steam(). Empty: the endpoint with an `events.`
 	## host changed to `api.` (https://events.manalens.dev gives
 	## https://api.manalens.dev); any other endpoint is used as it is.
@@ -259,9 +276,14 @@ var _warned_protected_traits := false
 var _steam_link_tries := 0  # steam_link attempts left in this launch
 var _steam_link_done := false  # steam_link: the automatic link ran in this launch
 var _first_batch_accepted := false  # a batch got a 2xx in this launch
-var _steam_link_ready := false  # steam_link: STEAM_LINK_DELAY_S passed after the first accepted batch
+var _link_ready := false  # steam_link, itch_link: STEAM_LINK_DELAY_S passed after the first accepted batch
 var _link_in_flight := false  # a ticket request or a link request is running
+var _link_provider := ""  # the provider of the link in flight: "steam" or "itch"
 var _steam_link_pending = null  # link_steam() before consent: a ticket, or true to ask Steam
+var _itch_link_auto := false  # itch_link: on, and ITCHIO_API_KEY holds a valid key
+var _itch_link_done := false  # itch_link: the automatic link ran in this launch
+var _itch_link_pending = null  # link_itch() before consent: the key (in memory only)
+var _itch_key_re := RegEx.create_from_string("^[A-Za-z0-9._~+/=-]{16,2048}$")
 var _steam_ticket_handle := 0  # the GodotSteam ticket that the SDK waits for
 var _link_http: HTTPRequest
 var _link_body := ""
@@ -360,6 +382,7 @@ func init(options: Dictionary = {}) -> void:
 		_options.auto_identify = ""
 	_auto_identify_tries = AUTO_IDENTIFY_TRIES if String(_options.auto_identify) != "" else 0
 	_steam_link_tries = AUTO_IDENTIFY_TRIES if bool(_options.steam_link) else 0
+	_itch_link_auto = bool(_options.itch_link) and _itch_key("") != ""
 	_store_app_id = _store_app_id_option()
 	# Read Steam for the App ID, or for the storefront when none is set.
 	_store_app_id_tries = 0 if _store_app_id != "" and String(_options.storefront) != "" else AUTO_IDENTIFY_TRIES
@@ -565,14 +588,14 @@ func link_steam(ticket: PackedByteArray = PackedByteArray()) -> void:
 	if ticket.is_empty():
 		_request_steam_ticket()
 	else:
-		_send_link(ticket.hex_encode())
+		_send_steam_link(ticket.hex_encode())
 
 
 ## steam_link = true: once per launch, after consent, when Steam runs, and
 ## STEAM_LINK_DELAY_S after the first accepted batch of the launch. Tried
 ## again on the flush timer: the game may start Steam after the SDK.
 func _try_steam_link() -> void:
-	if _steam_link_tries <= 0 or _steam_link_done or not _steam_link_ready or not _identity_active or _server_quiet:
+	if _steam_link_tries <= 0 or _steam_link_done or not _link_ready or not _identity_active or _server_quiet or _link_in_flight:
 		return
 	_steam_link_tries -= 1
 	if not Engine.has_singleton("Steam"):
@@ -584,9 +607,66 @@ func _try_steam_link() -> void:
 	_request_steam_ticket()
 
 
-func _on_steam_link_ready() -> void:
-	_steam_link_ready = true
+func _on_link_ready() -> void:
+	_link_ready = true
 	_try_steam_link()
+	_try_itch_link()
+
+
+## Link the itch.io account of this player (P-2856). Manalens checks the key
+## with itch.io and marks players who bought the game on itch.io as owners. The
+## player does not sign in. After consent.
+##
+## With no argument the SDK reads the ITCHIO_API_KEY environment variable. The
+## itch.io app sets it when the .itch.toml action of the game has
+## `scope = "profile:me"`. Outside the itch.io app the variable is absent and
+## the call does nothing. The answer comes in the itch_linked signal. The SDK
+## never logs, saves or sends the key anywhere but <api_endpoint>/v0/link.
+func link_itch(key: String = "") -> void:
+	if _disabled:
+		return
+	if not _initialized:
+		push_warning("Manalens: call init() first")
+		return
+	var explicit := key != ""
+	key = _itch_key(key)
+	if key == "":
+		if explicit:
+			push_warning("Manalens: link_itch() needs an itch.io API key of 16 to 2048 characters")
+		return
+	_itch_link_auto = false  # A call from the game replaces the itch_link option.
+	if _link_provider == "itch" and _link_in_flight:
+		return  # This link runs already.
+	# Before consent, or while the Steam link runs: sent when it can be.
+	_itch_link_pending = key
+	_try_itch_link()
+
+
+## The itch.io API key: `key`, or ITCHIO_API_KEY when `key` is empty. "" when
+## it is absent or not a valid key.
+func _itch_key(key: String) -> String:
+	if key == "":
+		key = OS.get_environment(ITCH_KEY_ENV)
+	key = key.strip_edges()
+	return key if _itch_key_re.search(key) != null else ""
+
+
+## link_itch() before consent: at consent, with no batch wait. itch_link =
+## true and ITCHIO_API_KEY is set: once per launch, after consent,
+## STEAM_LINK_DELAY_S after the first accepted batch of the launch.
+func _try_itch_link() -> void:
+	if _itch_link_pending != null and _identity_active and not _link_in_flight:
+		var pending: String = _itch_link_pending
+		_itch_link_pending = null
+		_send_link("itch", "key", pending)
+		return
+	if not _itch_link_auto or _itch_link_done or not _link_ready or not _identity_active or _server_quiet or _link_in_flight:
+		return
+	var key := _itch_key("")
+	if key == "":
+		_itch_link_auto = false
+		return
+	_send_link("itch", "key", key)
 
 
 func _request_steam_ticket() -> void:
@@ -599,6 +679,7 @@ func _request_steam_ticket() -> void:
 		return
 	_steam_link_done = true
 	_link_in_flight = true
+	_link_provider = "steam"
 	if not steam.is_connected("get_ticket_for_web_api", _on_steam_ticket):
 		steam.connect("get_ticket_for_web_api", _on_steam_ticket)
 	_steam_ticket_handle = int(steam.call("getAuthTicketForWebApi", STEAM_TICKET_IDENTITY))
@@ -621,18 +702,28 @@ func _on_steam_ticket(auth_ticket: int, result: int, ticket_size: int, ticket_bu
 			print("Manalens: Steam gave no Web API ticket (result %d)" % result)
 		_link_finished(false, 0, "STEAM_TICKET")
 		return
-	_send_link(bytes.hex_encode())
+	_send_steam_link(bytes.hex_encode())
 
 
-func _send_link(ticket_hex: String) -> void:
+func _send_steam_link(ticket_hex: String) -> void:
+	_send_link("steam", "ticket", ticket_hex)
+
+
+## POST <api_endpoint>/v0/link with {provider, <field>: value, anonymous_id}.
+## Shared by link_steam() and link_itch(): one link runs at a time.
+func _send_link(provider: String, field: String, value: String) -> void:
+	_link_provider = provider
 	if not _identity_active or _anonymous_id == "":
 		_link_finished(false, 0, "CONSENT_REQUIRED")
 		return
-	_steam_link_done = true
+	if provider == "itch":
+		_itch_link_done = true
+	else:
+		_steam_link_done = true
 	_link_in_flight = true
 	_link_attempt = 0
 	_link_anonymous_id = _anonymous_id
-	_link_body = JSON.stringify({"provider": "steam", "ticket": ticket_hex, "anonymous_id": _anonymous_id})
+	_link_body = JSON.stringify({"provider": provider, field: value, "anonymous_id": _anonymous_id})
 	_link_request()
 
 
@@ -641,7 +732,7 @@ func _link_request() -> void:
 	_link_send(_link_url(), headers, _link_body)
 
 
-## The HTTP call of link_steam(). Tests replace it.
+## The HTTP call of link_steam() and link_itch(). Tests replace it.
 func _link_send(url: String, headers: PackedStringArray, body: String) -> void:
 	if _link_http == null or _link_http.request(url, headers, HTTPClient.METHOD_POST, body) != OK:
 		_on_link_completed(HTTPRequest.RESULT_CANT_CONNECT, 0, PackedStringArray(), PackedByteArray())
@@ -668,7 +759,7 @@ func _on_link_completed(result: int, code: int, headers: PackedStringArray, body
 		return
 	if code >= 200 and code < 300:
 		if _options.debug:
-			print("Manalens: Steam account linked")
+			print("Manalens: %s account linked" % ("itch.io" if _link_provider == "itch" else "Steam"))
 		_link_finished(true, code, "")
 		return
 	var wait := _retry_after_seconds(headers)
@@ -680,13 +771,23 @@ func _on_link_completed(result: int, code: int, headers: PackedStringArray, body
 	var parsed = JSON.parse_string(body.get_string_from_utf8())
 	if typeof(parsed) == TYPE_DICTIONARY and typeof(parsed.get("error")) == TYPE_DICTIONARY:
 		error_code = String(parsed.error.get("code", ""))
-	push_warning("Manalens: link_steam() failed (HTTP %d%s)" % [code, "" if error_code == "" else " " + error_code])
+	# ITCH_NOT_CONNECTED: the studio has no itch.io connection. Not the
+	# player's problem, and it is the same for every launch: no warning.
+	if not (_link_provider == "itch" and code == 409):
+		push_warning("Manalens: link_%s() failed (HTTP %d%s)" % [_link_provider, code, "" if error_code == "" else " " + error_code])
 	_link_finished(false, code, error_code)
 
 
 func _link_finished(linked: bool, status: int, code: String) -> void:
 	_link_in_flight = false
-	steam_linked.emit(linked, status, code)
+	_link_body = ""  # It can hold the itch.io key: keep it no longer than needed.
+	if _link_provider == "itch":
+		itch_linked.emit(linked, status, code)
+	else:
+		steam_linked.emit(linked, status, code)
+	# The other automatic link may have waited for this one.
+	_try_steam_link.call_deferred()
+	_try_itch_link.call_deferred()
 
 
 ## The one retry after a 429. Only with the same gates as the first send: after
@@ -715,6 +816,7 @@ func _retry_after_seconds(headers: PackedStringArray) -> float:
 func reset() -> void:
 	_deferred_traits.clear()
 	_steam_link_pending = null
+	_itch_link_pending = null
 	if not _identity_active:
 		_user_id = ""
 		_deferred_identify = null
@@ -757,6 +859,7 @@ func set_consent(granted: bool) -> void:
 	_deferred_identify = null
 	_deferred_traits.clear()
 	_steam_link_pending = null
+	_itch_link_pending = null
 	_anonymous_id = ""
 	_user_id = ""
 	_session_id = ""
@@ -1025,6 +1128,7 @@ func _on_tick() -> void:
 	_try_store_app_id()
 	_try_auto_identify()
 	_try_steam_link()
+	_try_itch_link()
 	_save_session()
 	_save_queue()
 	flush()
@@ -1107,9 +1211,10 @@ func _start_identity() -> void:
 		var link = _steam_link_pending
 		_steam_link_pending = null
 		if link is PackedByteArray:
-			_send_link(link.hex_encode())
+			_send_steam_link(link.hex_encode())
 		else:
 			_request_steam_ticket()
+	_try_itch_link()  # link_itch() before consent: sent now (or after the Steam link).
 	# Next frame: an identify() that the game calls right after init() wins.
 	_try_auto_identify.call_deferred()
 	_try_steam_link.call_deferred()
@@ -1989,8 +2094,8 @@ func _on_request_completed(result: int, code: int, headers: PackedStringArray, _
 		_batch_limit = 0
 		if not _first_batch_accepted:
 			_first_batch_accepted = true
-			if _steam_link_tries > 0:
-				_link_after(STEAM_LINK_DELAY_S, _on_steam_link_ready)
+			if _steam_link_tries > 0 or _itch_link_auto:
+				_link_after(STEAM_LINK_DELAY_S, _on_link_ready)
 	if ok or rejected:
 		var sent := {}
 		for id in _in_flight:

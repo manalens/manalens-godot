@@ -35,6 +35,7 @@ func _on_signed_in(player_id: String) -> void:
 | `identify(user_id, traits)` | Attaches a player ID (kept on disk) and traits. |
 | `traits(traits)` | Sets traits on this player, with or without a player ID. See [Traits](#traits). |
 | `link_steam(ticket)` | Verifies the Steam account of this player. See [Verify Steam ownership](#verify-steam-ownership). |
+| `link_itch(key)` | Verifies the itch.io account of this player. With no argument, the SDK reads `ITCHIO_API_KEY`. See [itch.io](#itchio). |
 | `get_cross_domain_url(url)` | Open your website from the game: `get_cross_domain_url(url)` adds `mn_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. Use it with `OS.shell_open()`. Keeps the query and the fragment, and replaces an old `mn_aid`. Unchanged before consent. |
 | `reset()` | Ends the session, forgets the player ID, makes a new anonymous ID and starts a new session. |
 | `set_consent(granted)` | Consent mode. `true` starts tracking; `false` deletes the ID, the session and the queue. |
@@ -46,7 +47,7 @@ func _on_signed_in(player_id: String) -> void:
 | `get_recent_events()` | The JSON of the last 20 queued events (`Array[String]`), oldest first. Sent events stay in the list. `set_consent(false)` clears it. |
 | `await shutdown()` | Sends `session_end` and flushes, for at most `quit_timeout_s`. |
 
-Options: `enabled` (true; editor runs send events like a live game, and dev and live data go to the same project; see [Editor runs](#editor-runs)), `publishable_key` and `endpoint` (required), `app_version`, `build`, `editor_build` (`"dev"`: the build label of editor runs; empty: use `build`), `storefront` (empty: `steam` when the SDK finds the Steam API; see below), `store_app_id` (empty: the Steam App ID of the running build, read from GodotSteam; see below), `platform` (empty: detected; set `ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2` in a console port), `auto_identify` (empty; `"steam"` identifies the player by a salted hash of the Steam ID, see below), `steam_link` (false; `true` verifies the Steam account once per launch, see below), `api_endpoint` (empty: the `endpoint` with `events.` changed to `api.`; the URL of `link_steam()`), `consent_required` (false), `flush_interval_s` (10), `flush_at` (20, also the batch size), `max_queue` (1000), `handle_quit` (true), `quit_timeout_s` (2), `capture_engine_errors` (true, Godot 4.5+), `capture_warnings` (false), `max_auto_errors_per_session` (50), `capture_crash_stacks` (true: on desktop, add the engine's crash backtrace to `game_crash`), `hang_threshold_seconds` (5: send an `game_hang` error when one frame takes longer; `0` turns it off; other values are clamped to 1 to 60), `track_server_builds` (false: a dedicated server or `--headless` build sends no `game_open`, sessions or `game_crash`), `debug` (false).
+Options: `enabled` (true; editor runs send events like a live game, and dev and live data go to the same project; see [Editor runs](#editor-runs)), `publishable_key` and `endpoint` (required), `app_version`, `build`, `editor_build` (`"dev"`: the build label of editor runs; empty: use `build`), `storefront` (empty: `steam` when the SDK finds the Steam API; see below), `store_app_id` (empty: the Steam App ID of the running build, read from GodotSteam; see below), `platform` (empty: detected; set `ps5`, `xbox_series`, `xbox_one`, `switch`, or `switch2` in a console port), `auto_identify` (empty; `"steam"` identifies the player by a salted hash of the Steam ID, see below), `steam_link` (false; `true` verifies the Steam account once per launch, see below), `itch_link` (true: verifies the itch.io account once per launch when the itch.io app gives a key, see below), `api_endpoint` (empty: the `endpoint` with `events.` changed to `api.`; the URL of `link_steam()` and `link_itch()`), `consent_required` (false), `flush_interval_s` (10), `flush_at` (20, also the batch size), `max_queue` (1000), `handle_quit` (true), `quit_timeout_s` (2), `capture_engine_errors` (true, Godot 4.5+), `capture_warnings` (false), `max_auto_errors_per_session` (50), `capture_crash_stacks` (true: on desktop, add the engine's crash backtrace to `game_crash`), `hang_threshold_seconds` (5: send an `game_hang` error when one frame takes longer; `0` turns it off; other values are clamped to 1 to 60), `track_server_builds` (false: a dedicated server or `--headless` build sends no `game_open`, sessions or `game_crash`), `debug` (false).
 
 ## before_send
 
@@ -161,6 +162,28 @@ Manalens.link_steam(ticket_bytes)
 - The `steam_linked(linked, status, code)` signal gives the answer. `code` is the API error code (for example `STEAM_TICKET_INVALID` or `STEAM_NOT_CONNECTED`), or `STEAM_TICKET`, `NETWORK_ERROR`, `CONSENT_REQUIRED` or `IDENTITY_CHANGED`.
 - A refused ticket is not sent again. After a `429` with `Retry-After` (60 s or less), the SDK tries once more, but not after `set_consent(false)` or `reset()` during the wait.
 - Say in your privacy notice that your game sends a Steam ticket to Manalens to confirm ownership.
+
+## itch.io
+
+Manalens can mark players who bought your game on itch.io as owners. The itch.io app gives the game a key for the player's itch.io account. Add `scope = "profile:me"` to the action in the `.itch.toml` file of your game:
+
+```toml
+[[actions]]
+name = "play"
+path = "<your executable>"
+scope = "profile:me"
+```
+
+Manalens then marks itch.io buyers as owners with no server code.
+
+- The `itch_link` option is `true` by default (**Project Settings > Manalens > Itch Link** under Advanced Settings). When the itch.io app starts the game, it sets the `ITCHIO_API_KEY` environment variable. After consent, once per launch, the SDK posts this key to `<api_endpoint>/v0/link`. Outside the itch.io app the variable is absent, and the SDK does nothing.
+- The SDK waits for the first accepted event batch of the launch, plus 20 seconds. Then Manalens has the events of the install before the link.
+- To link at a time that you choose, set `"itch_link": false` and call `link_itch()`. With no argument it reads `ITCHIO_API_KEY`. A call before consent waits for `set_consent(true)`. `set_consent(false)` cancels it.
+- The `itch_linked(linked, status, code)` signal gives the answer. `code` is the API error code (for example `ITCH_KEY_INVALID` or `ITCH_NOT_CONNECTED`), or `NETWORK_ERROR`, `CONSENT_REQUIRED`, or `IDENTITY_CHANGED`.
+- If your studio has no itch.io connection in Manalens, the server answers `409 ITCH_NOT_CONNECTED`. The SDK then stops for this launch with no warning.
+- A refused key is not sent again. After a `429` with `Retry-After` (60 s or less), the SDK tries once more.
+- The SDK never logs or saves the key, and never puts it in an event. It sends the key only to `<api_endpoint>/v0/link`.
+- Say in your privacy notice that your game sends an itch.io key to Manalens to confirm ownership.
 
 ## Identify players by Steam ID (opt-in)
 

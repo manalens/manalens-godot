@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- itch.io link (P-2856): the SDK now links the itch.io account of the player. Manalens then marks itch.io buyers as owners with no server code. Add `scope = "profile:me"` to the `play` action in your `.itch.toml` file. The itch.io app then sets the `ITCHIO_API_KEY` environment variable. After consent, once per launch, the SDK posts this key to `<api_endpoint>/v0/link`. It waits for the first accepted event batch of the launch, plus 20 seconds, as `steam_link` does. Outside the itch.io app the SDK does nothing.
+  - New option and Project Setting `itch_link`, default `true`.
+  - New function `link_itch(key = "")`. With no argument it reads `ITCHIO_API_KEY`. A call before consent waits for `set_consent(true)`. `set_consent(false)` and `reset()` cancel it.
+  - New signal `itch_linked(linked, status, code)`.
+  - A `409 ITCH_NOT_CONNECTED` answer stops the link for this launch with no warning. A `400` is not sent again. A `429` with `Retry-After` (60 s or less) is tried once more.
+  - The SDK never logs or saves the key, and never puts it in an event.
+  - The Steam link and the itch.io link share one request at a time. If both are on, the itch.io link runs after the Steam link.
+- Tests: a new mode `itch_link`. `run-tests.mjs` removes `ITCHIO_API_KEY` from the environment of each run.
+
 ## 0.15.1 (2026-12-05)
 
 - The `README.md`, `LICENSE`, and `CHANGELOG.md` of the download are now inside `addons/manalens/`. The download has only the `addons/manalens` folder, so these files do not clash with the files of other assets.

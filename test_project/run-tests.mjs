@@ -41,6 +41,7 @@ const OFFLINE_MODES = [
   ['platform', 'the platform option for console builds; console storefronts'],
   ['traits', 'traits(): anonymous and user traits, protected traits not sent, consent'],
   ['steam_link', 'link_steam() and steam_link: wait for the first accepted batch + 20 s, ticket, body, no retry of a refusal, one retry after a 429, consent and reset() during the wait'],
+  ['itch_link', 'link_itch() and itch_link with ITCHIO_API_KEY: wait for the first accepted batch + 20 s, body, consent, no request without a valid key, 409 stops with no retry, the key never in events or saved state, after the Steam link'],
   ['batch_413', 'a 413 halves the batch and sends again at once; a 413 for 1 event drops it'],
   ['hang', 'a stuck main thread: game_hang once per stuck period, written while stuck; not unfocused or in the first frames; game_crash links to it'],
   ['device_details', 'context.screen, context.system and context.app.engine_version: exact values read once at init, the OS version rules, the mappings, unknown values and empty objects left out'],
@@ -54,9 +55,10 @@ const OFFLINE_MODES = [
 ];
 
 // Each run gets this environment: without SteamDeck, so a run on a Steam Deck
-// sends the same fixture bodies. A mode adds its own variables.
+// sends the same fixture bodies, and without ITCHIO_API_KEY. A mode adds its own variables.
 const baseEnv = { ...process.env };
 delete baseEnv.SteamDeck;
+delete baseEnv.ITCHIO_API_KEY; // A run from the itch.io app would link in every mode.
 
 function run(mode, endpoint, env = {}) {
   const args = ['--headless', '--path', project, '--', `--endpoint=${endpoint}`, '--publishable-key=mana_pk_fixture', `--mode=${mode}`];

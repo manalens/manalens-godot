@@ -2,7 +2,7 @@ extends Node
 ## Headless SDK test. Arguments after `--`:
 ##   --endpoint=URL       the collector (required)
 ##   --publishable-key=KEY  a project publishable key (required)
-##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details, install_referrer, game_updated, editor_build, steam_storefront or check_events
+##   --mode=MODE          offline (default), consent, recovery, errors, cross_domain, session_age, web_reload, install_kill, shutdown_tick, editor_setup, disabled, overflow, optout, corrupt, marker, fixtures, privacy, before_send, server, auto_identify, platform, traits, steam_link, itch_link, batch_413, crash_launch, crash_stack, hang, hang_launch, hang_crash, steam_deck, store_app_id, device_details, install_referrer, game_updated, editor_build, steam_storefront or check_events
 ##   In a web export, the same arguments come from the page URL (?mode=web_id&endpoint=...&publishable-key=...).
 ##   --run-id=ID          tag for the events (default: random)
 ##
@@ -719,6 +719,7 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"platform": _platform_mode(result)
 		"traits": await _traits_mode(result)
 		"steam_link": await _steam_link_mode(result)
+		"itch_link": await _itch_link_mode(result)
 		"batch_413": await _batch_413_mode(result)
 		"crash_launch": await _crash_launch(result)
 		"crash_stack": await _crash_stack_mode(result)
@@ -1442,6 +1443,193 @@ func _steam_link_mode(result: Dictionary) -> void:
 
 	Engine.unregister_singleton("Steam")
 	steam.free()
+	_fresh()
+
+
+## itch_link: link_itch() and the itch_link option with ITCHIO_API_KEY set in
+## the process and a mocked HTTP layer (P-2856): the body and the URL; after the
+## first accepted batch + 20 s; consent; no request without a valid key; a 409
+## stops with no retry; the key is never in an event, the queue or the config.
+## Needs no network.
+func _itch_link_mode(result: Dictionary) -> void:
+	var key := "eyJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6InByb2ZpbGU6bWUifQ.c2lnbmF0dXJlLTEyMzQ1Njc4OTA_-x"
+	var env := "ITCHIO_API_KEY"
+
+	# 1. No ITCHIO_API_KEY (outside the itch.io app): no wait, no request.
+	OS.unset_environment(env)
+	_fresh()
+	var absent = await _link_sdk({"flush_at": 50})
+	_check(not absent._itch_link_auto, "itch_link: on without ITCHIO_API_KEY")
+	_check(_accept_batch(absent).is_empty(), "itch_link: a wait without ITCHIO_API_KEY")
+	absent._on_tick()
+	absent.link_itch()
+	await get_tree().process_frame
+	_check(absent.link_requests.is_empty() and absent.itch.is_empty(), "itch_link: a request without ITCHIO_API_KEY: %s" % [absent.link_requests])
+	_stop(absent)
+	absent.queue_free()
+
+	# 2. An invalid key (too short, or a character outside the set): no request.
+	for bad in ["short", "has space in the key 1234567890", "a".repeat(2049)]:
+		OS.set_environment(env, bad)
+		_fresh()
+		var invalid = await _link_sdk({"flush_at": 50})
+		_check(not invalid._itch_link_auto, "itch_link: on with an invalid key")
+		_check(_accept_batch(invalid).is_empty(), "itch_link: a wait with an invalid key")
+		invalid._on_tick()
+		await get_tree().process_frame
+		_check(invalid.link_requests.is_empty(), "itch_link: an invalid key was sent")
+		_stop(invalid)
+		invalid.queue_free()
+
+	OS.set_environment(env, key)
+
+	# 3. The option off: no wait, no request.
+	_fresh()
+	var off = await _link_sdk({"flush_at": 50, "itch_link": false})
+	_check(_accept_batch(off).is_empty(), "itch_link: a wait with the option off")
+	off._on_tick()
+	await get_tree().process_frame
+	_check(off.link_requests.is_empty(), "itch_link: a request with the option off")
+	_stop(off)
+	off.queue_free()
+
+	# 4. On by default: no link before the first accepted batch, then a 20 s
+	# wait, then one request with the key and the anonymous ID.
+	_fresh()
+	var sdk = await _link_sdk({"flush_at": 50, "debug": true})
+	sdk._on_tick()
+	await get_tree().process_frame
+	_check(sdk.link_requests.is_empty(), "itch_link: linked before the first accepted batch")
+	var ready := _accept_batch(sdk)
+	_check(ready.size() == 2 and float(ready[0]) == 20.0, "itch_link: no 20 s wait after the first accepted batch: %s" % [ready])
+	sdk._on_tick()
+	_check(sdk.link_requests.is_empty(), "itch_link: linked during the wait")
+	sdk.link_responses.append([HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), "{\"linked\":true,\"provider\":\"itch\"}"])
+	if ready.size() == 2:
+		ready[1].call()
+	await get_tree().process_frame
+	result["requests"] = sdk.link_requests.size()
+	_check(sdk.link_requests.size() == 1, "itch_link: expected one request: %d" % sdk.link_requests.size())
+	if sdk.link_requests.size() == 1:
+		var request: Dictionary = sdk.link_requests[0]
+		_check(request.url == OFFLINE_ENDPOINT + "/v0/link", "itch_link: wrong URL %s" % request.url)
+		_check(request.body == {"provider": "itch", "key": key, "anonymous_id": sdk.get_anonymous_id()}, "itch_link: wrong body keys %s" % [request.body.keys()])
+		_check(request.headers.has("x-publishable-key: mana_pk_fixture"), "itch_link: no publishable key header")
+	_check(sdk.itch == [[true, 200, ""]] and sdk.linked.is_empty(), "itch_link: wrong signals %s %s" % [sdk.itch, sdk.linked])
+	sdk._on_tick()
+	await get_tree().process_frame
+	_check(sdk.link_requests.size() == 1, "itch_link: linked twice in one launch")
+	# The key is never in an event, the queue, the recent events or the saved state.
+	sdk.track("after_link", {"n": 1})
+	var where := {"queue": JSON.stringify(sdk._queue), "recent": JSON.stringify(sdk.get_recent_events()), "config": sdk._cfg.encode_to_text(), "body": sdk._link_body}
+	for place in where:
+		_check(not String(where[place]).contains(key), "itch_link: the key is in the %s" % place)
+	for path in ["user://manalens.cfg", "user://manalens_queue.json"]:
+		if FileAccess.file_exists(path):
+			_check(not FileAccess.get_file_as_string(path).contains(key), "itch_link: the key is in %s" % path)
+	_stop(sdk)
+	sdk.queue_free()
+
+	# 5. Consent: nothing before set_consent(true), then a link after the batch wait.
+	_fresh()
+	var consent = await _link_sdk({"flush_at": 50, "consent_required": true})
+	consent._on_tick()
+	consent.link_itch()
+	await get_tree().process_frame
+	_check(consent.link_requests.is_empty(), "itch_link: a request before consent")
+	consent.set_consent(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	# link_itch() before consent is the game's own call: it is sent at consent, with no batch wait.
+	_check(consent.link_requests.size() == 1 and consent.link_requests[0].body.get("provider") == "itch", "itch_link: no request after consent: %d" % consent.link_requests.size())
+	_stop(consent)
+	consent.queue_free()
+
+	# 6. The option, consent mode: nothing before consent; after it, the batch wait, then the link.
+	_fresh()
+	var later = await _link_sdk({"flush_at": 50, "consent_required": true})
+	later._on_tick()
+	await get_tree().process_frame
+	_check(later.link_requests.is_empty(), "itch_link: an automatic request before consent")
+	later.set_consent(true)
+	await get_tree().process_frame
+	_check(later.link_requests.is_empty(), "itch_link: an automatic request before the first accepted batch")
+	var later_ready := _accept_batch(later)
+	if later_ready.size() == 2:
+		later_ready[1].call()
+	await get_tree().process_frame
+	_check(later.link_requests.size() == 1, "itch_link: no automatic request after consent: %d" % later.link_requests.size())
+	_stop(later)
+	later.queue_free()
+
+	# 7. set_consent(false) cancels a link_itch() that waits for consent.
+	_fresh()
+	var cancel = await _link_sdk({"flush_at": 50, "consent_required": true, "itch_link": false})
+	cancel.link_itch()
+	cancel.set_consent(false)
+	cancel.set_consent(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(cancel.link_requests.is_empty(), "itch_link: sent after set_consent(false)")
+	_stop(cancel)
+	cancel.queue_free()
+
+	# 8. 409 ITCH_NOT_CONNECTED: one request, no retry, no second try this launch.
+	_fresh()
+	var refused = await _link_sdk({"flush_at": 50})
+	refused.link_responses.append([HTTPRequest.RESULT_SUCCESS, 409, PackedStringArray(["Retry-After: 2"]), "{\"error\":{\"code\":\"ITCH_NOT_CONNECTED\"}}"])
+	var refused_ready := _accept_batch(refused)
+	if refused_ready.size() == 2:
+		refused_ready[1].call()
+	await get_tree().process_frame
+	for i in 3:
+		refused._on_tick()
+		await get_tree().process_frame
+	_check(refused.link_requests.size() == 1 and refused.waits.is_empty(), "itch_link: 409 was sent again: %d requests, %d waits" % [refused.link_requests.size(), refused.waits.size()])
+	_check(refused.itch == [[false, 409, "ITCH_NOT_CONNECTED"]], "itch_link: wrong 409 signal %s" % [refused.itch])
+	_stop(refused)
+	refused.queue_free()
+
+	# 9. 400 ITCH_KEY_INVALID is not sent again; a 429 with Retry-After is tried once more.
+	_fresh()
+	var manual = await _link_sdk({"flush_at": 50, "itch_link": false})
+	manual.link_responses.append([HTTPRequest.RESULT_SUCCESS, 400, PackedStringArray(), "{\"error\":{\"code\":\"ITCH_KEY_INVALID\"}}"])
+	manual.link_itch()
+	_check(manual.link_requests.size() == 1 and manual.waits.is_empty() and manual.itch == [[false, 400, "ITCH_KEY_INVALID"]], "itch_link: wrong 400 handling %s" % [manual.itch])
+	manual.link_requests.clear()
+	manual.itch.clear()
+	manual.link_responses.append_array([_limited("2"), [HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), "{\"linked\":true}"]])
+	manual.link_itch(key)
+	_check(manual.waits.size() == 1 and float(manual.waits[0][0]) == 2.0, "itch_link: no Retry-After wait: %s" % [manual.waits])
+	if manual.waits.size() == 1:
+		manual.waits.pop_front()[1].call()
+	_check(manual.link_requests.size() == 2 and manual.itch == [[true, 200, ""]], "itch_link: not one retry after 429: %s" % [manual.itch])
+	manual.link_requests.clear()
+	manual.link_itch("bad key")
+	_check(manual.link_requests.is_empty(), "itch_link: link_itch() sent an invalid key")
+	_stop(manual)
+	manual.queue_free()
+
+	# 10. Both links on: the itch.io link waits for the Steam link, then runs.
+	var steam = load("res://fake_steam.gd").new()
+	steam.steam_id = 76561197960287930
+	Engine.register_singleton("Steam", steam)
+	_fresh()
+	var both = await _link_sdk({"flush_at": 50, "steam_link": true})
+	var both_ready := _accept_batch(both)
+	if both_ready.size() == 2:
+		both_ready[1].call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var providers: Array = both.link_requests.map(func(request): return request.body.get("provider"))
+	_check(providers == ["steam", "itch"], "itch_link: with steam_link, wrong links %s" % [providers])
+	_check(both.linked == [[true, 200, ""]] and both.itch == [[true, 200, ""]], "itch_link: with steam_link, wrong signals %s %s" % [both.linked, both.itch])
+	_stop(both)
+	both.queue_free()
+	Engine.unregister_singleton("Steam")
+	steam.free()
+
+	OS.unset_environment(env)
 	_fresh()
 
 
