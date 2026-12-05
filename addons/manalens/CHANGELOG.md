@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.1 (2026-12-05)
+
+- The `README.md`, `LICENSE`, and `CHANGELOG.md` of the download are now inside `addons/manalens/`. The download has only the `addons/manalens` folder, so these files do not clash with the files of other assets.
+
 ## 0.15.0 (2026-12-04)
 
 - New Playground sample (`addons/manalens/samples/playground/playground.tscn`): buttons for track, track_error, identify, reset, consent, and flush, and a panel with `is_tracking()`, the last send result, and the recent events. Run it with **F6** after you paste the Publishable key in Project Settings.

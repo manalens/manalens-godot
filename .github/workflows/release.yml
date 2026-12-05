@@ -2,10 +2,11 @@
 # CHANGELOG on main, then push the tag; this workflow makes the release).
 #
 # 1. verify: the tag is strict semver, its commit is on main, and the version
-#    equals addons/manalens/plugin.cfg and the top CHANGELOG.md heading.
+#    equals addons/manalens/plugin.cfg and the top addons/manalens/CHANGELOG.md heading.
 # 2. test: the same tests as CI (ci.yml).
 # 3. build: the Asset Library layout as a zip (git archive: addons/manalens,
-#    LICENSE, README.md, CHANGELOG.md; .gitattributes leaves out the rest),
+#    only; its README.md, LICENSE, and CHANGELOG.md are inside that folder;
+#    .gitattributes leaves out the rest),
 #    SHA256SUMS, and a build provenance attestation.
 # 4. release: the GitHub release with that version's CHANGELOG section as the
 #    notes, and the files of step 3.
@@ -64,7 +65,7 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           FILE_VERSION=$(sed -n 's/^version="\(.*\)"$/\1/p' addons/manalens/plugin.cfg)
-          TOP=$(sed -n 's/^## \([^ ]*\).*/\1/p' CHANGELOG.md | head -n 1)
+          TOP=$(sed -n 's/^## \([^ ]*\).*/\1/p' addons/manalens/CHANGELOG.md | head -n 1)
           test "$VERSION" = "$FILE_VERSION" || { echo "::error::tag $TAG does not match plugin.cfg version $FILE_VERSION"; exit 1; }
           test "$VERSION" = "$TOP" || { echo "::error::tag $TAG does not match the top CHANGELOG.md heading $TOP"; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -101,18 +102,21 @@ jobs:
           ZIP="dist/manalens-godot-$VERSION.zip"
           git archive --format=zip -o "$ZIP" "$COMMIT_SHA"
           unzip -Z1 "$ZIP" | tee "$RUNNER_TEMP/files.txt"
-          # Only the addon and the top-level docs. Anything else means .gitattributes is out of date.
-          if grep -vE '^(addons/|addons/manalens/.*|LICENSE|README\.md|CHANGELOG\.md)$' "$RUNNER_TEMP/files.txt"; then
+          # Only the addon folder. Anything else means .gitattributes is out of date.
+          if grep -vE '^(addons/|addons/manalens/.*)$' "$RUNNER_TEMP/files.txt"; then
             echo "::error::the zip has files outside addons/manalens (listed above); add export-ignore lines to .gitattributes"
             exit 1
           fi
           grep -qx 'addons/manalens/plugin.cfg' "$RUNNER_TEMP/files.txt" || { echo "::error::plugin.cfg is not in the zip"; exit 1; }
+          for f in README.md LICENSE CHANGELOG.md; do
+            grep -qx "addons/manalens/$f" "$RUNNER_TEMP/files.txt" || { echo "::error::addons/manalens/$f is not in the zip"; exit 1; }
+          done
 
       - name: Write SHA256SUMS and the release notes
         run: |
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
-          awk -v v="$VERSION" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          test -s "$RUNNER_TEMP/notes.md" || { echo "::error::CHANGELOG.md has no text under ## $VERSION"; exit 1; }
+          awk -v v="$VERSION" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found' addons/manalens/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md" || { echo "::error::addons/manalens/CHANGELOG.md has no text under ## $VERSION"; exit 1; }
           mkdir notes && mv "$RUNNER_TEMP/notes.md" notes/notes.md
 
       - name: Attest build provenance
