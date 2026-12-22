@@ -36,7 +36,7 @@ func _on_signed_in(player_id: String) -> void:
 | `traits(traits)` | Sets traits on this player, with or without a player ID. See [Traits](#traits). |
 | `link_steam(ticket)` | Verifies the Steam account of this player. See [Verify Steam ownership](#verify-steam-ownership). |
 | `link_itch(key)` | Verifies the itch.io account of this player. With no argument, the SDK reads `ITCHIO_API_KEY`. See [itch.io](#itchio). |
-| `get_cross_domain_url(url)` | Open your website from the game: `get_cross_domain_url(url)` adds `mn_aid=<anonymous ID>`. The web SDK on your website links the browser to this game install (an `alias` event), so reports count one player. Use it with `OS.shell_open()`. Keeps the query and the fragment, and replaces an old `mn_aid`. Unchanged before consent. |
+| `get_cross_domain_url(url)` | Open your website from the game: `get_cross_domain_url(url)` adds `mn_aid=<link code>`, a new random code. The first browser that opens the link joins this game install (two `alias` events), so reports count one player. Call it when the player clicks: calls in the same 60 seconds share one code. Use it with `OS.shell_open()`. Keeps the query and the fragment, and replaces an old `mn_aid`. Unchanged before consent. |
 | `reset()` | Ends the session, forgets the player ID, makes a new anonymous ID and starts a new session. |
 | `set_consent(granted)` | Consent mode. `true` starts tracking; `false` deletes the ID, the session and the queue. |
 | `track_error(message, options)` | Sends an `error` event. Options: `severity`, `error_type`, `handled`, `stack`, `file`, `line`, `function`, `fingerprint`, `properties`. |

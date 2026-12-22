@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0 (2026-12-22)
+
+- Cross-domain links have a new code for each link: `get_cross_domain_url()` now puts a random link code (a UUID, version 8) in `mn_aid`, not the anonymous ID. The SDK sends one `alias` event with `link_id`, so Manalens knows that the code belongs to this game install. Only the first browser that opens a link joins the player, so a shared link no longer joins other players. The anonymous ID is no longer in the URL.
+  - Calls in the same 60 seconds return the same code and send one event. Call the function when the player clicks.
+  - When the event is not recorded (for example, `before_send` drops it), the URL is returned unchanged.
+  - Your website needs no change.
+- Tests: the mode `cross_domain` checks the code, the event, the reuse, and `reset()`.
+
 ## 0.16.0 (2026-12-05)
 
 - itch.io link (P-2856): the SDK now links the itch.io account of the player. Manalens then marks itch.io buyers as owners with no server code. Add `scope = "profile:me"` to the `play` action in your `.itch.toml` file. The itch.io app then sets the `ITCHIO_API_KEY` environment variable. After consent, once per launch, the SDK posts this key to `<api_endpoint>/v0/link`. It waits for the first accepted event batch of the launch, plus 20 seconds, as `steam_link` does. Outside the itch.io app the SDK does nothing.

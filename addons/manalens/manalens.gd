@@ -47,7 +47,7 @@ signal steam_linked(linked: bool, status: int, code: String)
 signal itch_linked(linked: bool, status: int, code: String)
 
 const LIBRARY_NAME := "Manalens Godot SDK"
-const LIBRARY_VERSION := "0.16.0"
+const LIBRARY_VERSION := "0.17.0"
 const CONFIG_PATH := "user://manalens.cfg"
 const QUEUE_PATH := "user://manalens_queue.json"
 ## The hang that the watchdog thread saw while the main thread was stuck
@@ -133,6 +133,8 @@ const INSTALL_REFERRER_FEATURE_NOT_SUPPORTED := 2
 const INSTALL_REFERRER_DEVELOPER_ERROR := 3
 ## Cross-domain tracking: the URL parameter that the web SDK reads.
 const CROSS_DOMAIN_PARAM := "mn_aid"
+## Calls of get_cross_domain_url() in this time share one link code and one event.
+const LINK_CODE_REUSE_S := 60.0
 
 var _options := {
 	## false: the SDK sends nothing, writes no files and keeps no ID. Use
@@ -257,6 +259,9 @@ var _web_storage := false
 var _cfg := ConfigFile.new()
 var _queue: Array = []  # [{ "at": unix seconds, "event": envelope }]
 var _queue_dirty := false
+var _link_code := ""
+var _link_code_owner := ""  # The anonymous ID that made _link_code.
+var _link_code_at := 0.0
 var _anonymous_id := ""
 var _user_id := ""
 var _session_id := ""
@@ -958,17 +963,22 @@ func get_anonymous_id() -> String:
 	return _anonymous_id
 
 
-## Open your website from the game. The SDK adds `mn_aid=<anonymous ID>` to
-## the URL. The web SDK on your website links the browser to this game install
-## (an `alias` event), so reports count one player:
+## Open your website from the game. The SDK adds `mn_aid=<link code>` to the
+## URL, and sends an `alias` event that ties the code to this game install. The
+## first browser that opens the link joins this player, so reports count one
+## player. Calls in the same 60 seconds share one code. Call it on the click:
 ##
 ##   OS.shell_open(Manalens.get_cross_domain_url("https://example.com/wiki"))
 ##
 ## The query and the #fragment are kept, and a `mn_aid` that is already in
 ## the URL is replaced. Before consent (or before init, after opt-out, or
-## without an anonymous ID) the URL is returned unchanged.
+## without an anonymous ID) the URL is returned unchanged, also when
+## before_send drops the event.
 func get_cross_domain_url(url: String) -> String:
 	if not _identity_active or _anonymous_id == "":
+		return url
+	var code := _cross_domain_code()
+	if code == "":
 		return url
 	var fragment := ""
 	var hash_at := url.find("#")
@@ -983,8 +993,25 @@ func get_cross_domain_url(url: String) -> String:
 		for part in url.substr(query_at + 1).split("&", false):
 			if part.split("=", true, 1)[0].uri_decode() != CROSS_DOMAIN_PARAM:
 				parts.append(part)
-	parts.append("%s=%s" % [CROSS_DOMAIN_PARAM, _anonymous_id.uri_encode()])
+	parts.append("%s=%s" % [CROSS_DOMAIN_PARAM, code])
 	return "%s?%s%s" % [base, "&".join(parts), fragment]
+
+
+## The link code of a cross-domain link: a UUID of version 8, so the server can
+## tell it from an anonymous ID (version 4). "" when the event is not recorded.
+func _cross_domain_code() -> String:
+	var now := _now()
+	if _link_code != "" and _link_code_owner == _anonymous_id and now >= _link_code_at and now - _link_code_at < LINK_CODE_REUSE_S:
+		return _link_code
+	var code := _uuid()
+	code[14] = "8"
+	_touch()
+	if not _enqueue(_build("track", "alias", {"link_id": code})):
+		return ""
+	_link_code = code
+	_link_code_owner = _anonymous_id
+	_link_code_at = now
+	return code
 
 
 func get_session_id() -> String:
