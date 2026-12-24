@@ -6,7 +6,7 @@ It works on every export target that has `HTTPRequest`: Windows, macOS, Linux, A
 
 ## Install
 
-1. Copy `addons/manalens` into the `addons/` folder of your project.
+1. Install **Manalens Game Analytics** from the **AssetLib** tab in the Godot editor, or download it from the [Godot Asset Store](https://store.godotengine.org/asset/manalens/manalens-game-analytics/) or the [latest release](https://github.com/manalens/manalens-godot/releases/latest). If you download it, copy `addons/manalens` into the `addons/` folder of your project.
 2. Open **Project > Project Settings > Plugins** and enable **Manalens**. This adds the `Manalens` autoload.
 3. Call `Manalens.init()` once, for example in the `_ready()` of your first scene.
 
