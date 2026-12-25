@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 (2026-12-25)
 
 - Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:
   - The Google Play install referrer. The SDK sends no `install_referrer` event. The folder `addons/manalens/android` (the export plugin and the AAR) is removed. If you update by copying the addon, delete the old `addons/manalens` folder first.
