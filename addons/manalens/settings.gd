@@ -7,8 +7,8 @@ extends RefCounted
 ## Manalens.init() override them.
 
 const PREFIX := "manalens/general/"
-const STOREFRONTS := ",steam,itch,epic,gog,app_store,play,psn,xbox,nintendo,other"
-const PLATFORMS := ",windows,macos,linux,web,android,ios,ps5,xbox_series,xbox_one,switch,switch2,other"
+const STOREFRONTS := ",steam,itch,epic,gog,app_store,psn,xbox,nintendo,other"
+const PLATFORMS := ",windows,macos,linux,web,ps5,xbox_series,xbox_one,switch,switch2,other"
 ## key, type, default, hint, hint string, shown without Advanced Settings.
 const ITEMS := [
 	["publishable_key", TYPE_STRING, "", PROPERTY_HINT_NONE, "", true],

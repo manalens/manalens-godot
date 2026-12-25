@@ -74,10 +74,10 @@ const MAX_BACKOFF_S := 300.0
 ## The longest wait that a Retry-After header can ask for (1 hour).
 const MAX_RETRY_AFTER_S := 3600.0
 const HTTP_MONTHS := ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-const STOREFRONTS := ["steam", "itch", "epic", "gog", "app_store", "play", "psn", "xbox", "nintendo", "other"]
+const STOREFRONTS := ["steam", "itch", "epic", "gog", "app_store", "psn", "xbox", "nintendo", "other"]
 ## The `platform` option: the values the collector accepts. Leave the option
 ## empty to detect the platform with OS.get_name().
-const PLATFORMS := ["windows", "macos", "linux", "web", "android", "ios", "ps5", "xbox_series", "xbox_one", "switch", "switch2", "other"]
+const PLATFORMS := ["windows", "macos", "linux", "web", "ps5", "xbox_series", "xbox_one", "switch", "switch2", "other"]
 const AUTO_IDENTIFY := ["steam"]
 ## GodotSteam may start Steam after the SDK. Try again on the flush timer this
 ## many times (about one minute with the default flush interval).
@@ -2762,8 +2762,6 @@ func _platform() -> String:
 		"Windows": return "windows"
 		"macOS": return "macos"
 		"Linux": return "linux"
-		"Android": return "android"
-		"iOS": return "ios"
 		"Web": return "web"
 	return "other"
 
