@@ -5,7 +5,7 @@
 - Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:
   - The Google Play install referrer. The SDK sends no `install_referrer` event. The folder `addons/manalens/android` (the export plugin and the AAR) is removed. If you update by copying the addon, delete the old `addons/manalens` folder first.
   - `context.system.device_model`, and the Android and iOS rules for `os_version` and `graphics_api`.
-- The platform values `android` and `ios` stay, so a mobile build that has the SDK is not counted as another platform.
+- The platform values `android` and `ios` and the storefront value `play` are removed. The ingestion API does not accept them. A build for a platform that the SDK does not name, such as Android, sends `other`.
 - Desktop and web builds send the same events as before.
 
 ## 0.17.0 (2026-12-22)

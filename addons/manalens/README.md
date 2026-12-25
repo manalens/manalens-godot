@@ -18,7 +18,7 @@ func _ready() -> void:
         "endpoint": "https://your-collector.example.com",
         "app_version": "1.4.0",
         "build": "571",
-        "storefront": "steam",  # steam, itch, epic, gog, app_store, play, psn, xbox, nintendo, other
+        "storefront": "steam",  # steam, itch, epic, gog, app_store, psn, xbox, nintendo, other
     })
 
 func _on_level_completed(level: int, score: int) -> void:
