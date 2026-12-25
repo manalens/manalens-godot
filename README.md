@@ -1,8 +1,8 @@
 # Manalens for Godot 4
 
-Game analytics for Godot 4 in GDScript. The only native part is a small Android library (`addons/manalens/android/`) that reads the Google Play install referrer. The addon sends sessions, `game_open`, your game events, and errors to [Manalens](https://manalens.dev) with your project Publishable key. It keeps an offline queue on disk and has a consent mode.
+Game analytics for Godot 4 in GDScript, with no native code. The addon sends sessions, `game_open`, your game events, and errors to [Manalens](https://manalens.dev) with your project Publishable key. It keeps an offline queue on disk and has a consent mode.
 
-It works on every export target that has `HTTPRequest`: Windows, macOS, Linux, Android, iOS, and Web.
+It works on every export target that has `HTTPRequest`: Windows, macOS, Linux, and Web. It does not support mobile games (Android and iOS).
 
 ## Install
 

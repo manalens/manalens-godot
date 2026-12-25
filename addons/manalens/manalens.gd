@@ -123,14 +123,6 @@ const MAX_STRING := 1024
 ## UTF-8 bytes of JSON (P-2700). The SDK drops the extra keys with a warning.
 const MAX_PROPERTY_KEYS := 50
 const MAX_PROPERTY_BYTES := 8 * 1024
-## Android Play Install Referrer (P-3032): the singleton of the SDK's Android
-## plugin (addons/manalens/android), its signal, and the answer codes
-## (InstallReferrerClient.InstallReferrerResponse).
-const INSTALL_REFERRER_SINGLETON := "ManalensInstallReferrer"
-const INSTALL_REFERRER_SIGNAL := "install_referrer"
-const INSTALL_REFERRER_OK := 0
-const INSTALL_REFERRER_FEATURE_NOT_SUPPORTED := 2
-const INSTALL_REFERRER_DEVELOPER_ERROR := 3
 ## Cross-domain tracking: the URL parameter that the web SDK reads.
 const CROSS_DOMAIN_PARAM := "mn_aid"
 ## Calls of get_cross_domain_url() in this time share one link code and one event.
@@ -233,9 +225,6 @@ var _device := ""  # context.app.device: "steam_deck" when Steam sets SteamDeck=
 var _screen := {}
 var _system := {}
 var _engine_version := ""
-var _install_referrer_asked := false  # asked Play in this launch
-var _install_referrer_plugin: Object = null  # the plugin that the SDK waits for
-var _install_referrer_sent_pending := false  # "sent" waits until the queue with the event is on disk
 var _store_app_id := ""  # context.app.store_app_id: the option, or the Steam App ID
 var _store_app_id_tries := 0  # reads of the Steam App ID left in this launch
 ## true in a run from the Godot editor (the `editor` feature tag): Play in the
@@ -876,7 +865,6 @@ func set_consent(granted: bool) -> void:
 	_save_cfg()
 	_queue.clear()
 	_recent.clear()
-	_install_referrer_sent_pending = false
 	if _store_exists(QUEUE_PATH):
 		_store_remove(QUEUE_PATH)
 	_clear_error_history()
@@ -1245,7 +1233,6 @@ func _start_identity() -> void:
 	# Next frame: an identify() that the game calls right after init() wins.
 	_try_auto_identify.call_deferred()
 	_try_steam_link.call_deferred()
-	_try_install_referrer()
 	flush()
 
 
@@ -1294,95 +1281,6 @@ func _try_auto_identify() -> void:
 		return  # Try again on the next tick: the game may start Steam later.
 	_auto_identify_tries = 0
 	_identify(steam_user_id(String(_options.publishable_key), steam_id), {"storefront": "steam"}, "steam")
-
-
-## Android (P-3032): ask Google Play for the install referrer once per
-## install and send one install_referrer track event. Only after consent, on
-## a build for Play (storefront play, or no storefront), once per launch, and
-## only when the SDK's Android plugin is in the build (Use Gradle Build). The
-## answer is asynchronous: _on_install_referrer(). The SDK state file keeps
-## whether it was sent, or whether Play can never answer.
-func _try_install_referrer() -> void:
-	if _install_referrer_asked or not _identity_active or _server_quiet:
-		return
-	var storefront := String(_options.storefront)
-	if storefront != "" and storefront != "play":
-		return
-	if String(_cfg.get_value("install_referrer", "state", "")) != "":
-		return  # "sent" or "unsupported": never ask again.
-	var plugin := _install_referrer_source()
-	# No has_method() check: a JNI singleton may not report its Java methods.
-	if plugin == null or not plugin.has_signal(INSTALL_REFERRER_SIGNAL):
-		return  # Not Android, or a build without the plugin: skip silently.
-	_install_referrer_asked = true
-	_install_referrer_plugin = plugin
-	if not plugin.is_connected(INSTALL_REFERRER_SIGNAL, _on_install_referrer):
-		plugin.connect(INSTALL_REFERRER_SIGNAL, _on_install_referrer)
-	plugin.call("getInstallReferrer")
-
-
-## The plugin singleton on Android, or null. Tests replace it with a fake.
-func _install_referrer_source() -> Object:
-	if OS.get_name() != "Android" or not Engine.has_singleton(INSTALL_REFERRER_SINGLETON):
-		return null
-	return Engine.get_singleton(INSTALL_REFERRER_SINGLETON)
-
-
-## The plugin's answer: code (InstallReferrerResponse), the referrer, and the
-## click and install begin times in unix seconds (text or int; 0 when Play
-## has none). OK: send the event and remember it. FEATURE_NOT_SUPPORTED and
-## DEVELOPER_ERROR: remember it and never ask again. Any other code
-## (SERVICE_UNAVAILABLE, SERVICE_DISCONNECTED): ask again on the next launch.
-func _on_install_referrer(code, referrer = "", click_s = 0, install_begin_s = 0) -> void:
-	if _install_referrer_plugin != null and is_instance_valid(_install_referrer_plugin) and _install_referrer_plugin.is_connected(INSTALL_REFERRER_SIGNAL, _on_install_referrer):
-		_install_referrer_plugin.disconnect(INSTALL_REFERRER_SIGNAL, _on_install_referrer)
-	_install_referrer_plugin = null
-	if _disabled or not _identity_active or not _identity_allowed():
-		return  # Consent was withdrawn while Play answered: ask on a later launch.
-	var answer := int(code) if typeof(code) in [TYPE_INT, TYPE_FLOAT] else -999
-	if answer == INSTALL_REFERRER_FEATURE_NOT_SUPPORTED or answer == INSTALL_REFERRER_DEVELOPER_ERROR:
-		_cfg.set_value("install_referrer", "state", "unsupported")
-		_cfg.set_value("install_referrer", "code", answer)
-		_save_cfg()
-		return
-	if answer != INSTALL_REFERRER_OK:
-		if _options.debug:
-			print("Manalens: Play gave no install referrer (code %d); asking again on the next launch" % answer)
-		return
-	var properties := {}
-	var text := _no_controls(String(referrer) if typeof(referrer) in [TYPE_STRING, TYPE_STRING_NAME] else "").strip_edges().left(MAX_STRING)
-	if text != "":
-		properties["referrer"] = text
-	var click := _unix_seconds(click_s)
-	if click > 0:
-		properties["referrer_click_s"] = click
-	var begin := _unix_seconds(install_begin_s)
-	if begin > 0:
-		properties["install_begin_s"] = begin
-	_touch()
-	# Set before _enqueue(), which can save the queue itself. _save_queue() writes
-	# the state once the event is on disk, so a failed queue write asks Play
-	# again on the next launch instead of losing the install.
-	_install_referrer_sent_pending = true
-	if not _enqueue(_build("track", "install_referrer", properties)):
-		# before_send dropped it: the game chose not to send it.
-		_install_referrer_sent_pending = false
-		_cfg.set_value("install_referrer", "state", "sent")
-		_save_cfg()
-		return
-	_save_queue()  # Keep the event on disk at once, as the install signal.
-	flush()
-
-
-## Unix seconds from an int, a float or decimal text; 0 when it is not one.
-static func _unix_seconds(value) -> int:
-	if typeof(value) == TYPE_INT:
-		return maxi(value, 0)
-	if typeof(value) == TYPE_FLOAT and is_finite(value):
-		return maxi(int(value), 0)
-	if (typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME) and String(value).strip_edges().is_valid_int():
-		return maxi(String(value).strip_edges().to_int(), 0)
-	return 0
 
 
 ## The SteamID64 of the signed-in Steam user as text, or "" when the GodotSteam
@@ -1721,11 +1619,6 @@ func _read_device() -> Dictionary:
 		# Ubuntu 24.04). The SPEC wants the kernel version.
 		var file := FileAccess.open("/proc/sys/kernel/osrelease", FileAccess.READ)
 		raw["os_version"] = file.get_line() if file != null else ""
-	if os_name == "Android" and OS.has_method("get_version_alias"):
-		# OS.get_version() is "<API level>.<build number>" on Android (35.12592187
-		# on Android 15), so the release version is read from the alias,
-		# "15 (SDK 35 build 12592187)" (Godot 4.3+). Older engines send none.
-		raw["os_version"] = OS.get_version_alias()
 	if not OS.has_feature("web"):
 		# Not on web: the engine has no CPU name there and logs an error.
 		raw["cpu"] = OS.get_processor_name()
@@ -1734,8 +1627,6 @@ func _read_device() -> Dictionary:
 	var driver := OS.get_video_adapter_driver_info()  # [name, version] on Windows and Linux
 	if driver.size() >= 2:
 		raw["gpu_driver"] = driver[1]
-	if os_name == "Android" or os_name == "iOS":
-		raw["device_model"] = OS.get_model_name()  # Desktop gives board names: not sent.
 	return raw
 
 
@@ -1746,7 +1637,7 @@ func _read_device() -> Dictionary:
 ## (128 characters), cpu_arch (cpu_arch_of()), cpu_cores (1 to 1024),
 ## memory_mb (memory_bytes / 1048576, rounded down, 1 to 16777216), gpu (128),
 ## gpu_driver (64), vram_mb (1 to 1048576: only the test hook gives it),
-## graphics_api (graphics_api_of()), device_model (64, only Android and iOS).
+## graphics_api (graphics_api_of()).
 ## Text: control characters become spaces, then trim and cut. No gpu or
 ## gpu_driver with a dummy renderer. Any other value is left out, and so is
 ## an empty object.
@@ -1798,19 +1689,15 @@ static func device_details(raw: Dictionary) -> Dictionary:
 		system["vram_mb"] = vram
 	if api != "":
 		system["graphics_api"] = api
-	if os_name == "Android" or os_name == "iOS":
-		var model := _text(raw.get("device_model"), 64)
-		if model != "":
-			system["device_model"] = model
 	return {"screen": screen, "system": system, "engine_version": engine_version_of(raw.get("engine_version"))}
 
 
 ## The numeric OS version (sdks/SPEC.md "OS version rules") from the OS name
 ## and the version text, or "" when it does not match
 ## ^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$. The numbers at the start, without text
-## after them: Windows major.minor.build ("10.0.22631"), macOS and iOS the
+## after them: Windows major.minor.build ("10.0.22631"), macOS the
 ## version ("14.5.0"), Linux the kernel without its suffix ("6.5.0-41-generic"
-## is "6.5.0"), Android the version ("14").
+## is "6.5.0").
 static func os_version_of(os_name: String, version: String) -> String:
 	var found := RegEx.create_from_string("^\\d+(?:\\.\\d+)*").search(version.strip_edges())
 	if found == null:
@@ -1843,9 +1730,8 @@ static func cpu_arch_of(name: String) -> String:
 
 ## context.system.graphics_api from
 ## RenderingServer.get_current_rendering_driver_name(): d3d12, vulkan and
-## metal as they are; opengl3 is desktop OpenGL (opengl), but OpenGL ES on
-## Android and iOS (opengles); opengl3_es and opengl3_angle (OpenGL ES through
-## ANGLE) are opengles; a web export is webgl2; a dummy renderer or an empty
+## metal as they are; opengl3 is desktop OpenGL (opengl); opengl3_es and
+## opengl3_angle (OpenGL ES through ANGLE) are opengles; a web export is webgl2; a dummy renderer or an empty
 ## name is "" (left out); any other name is other.
 static func graphics_api_of(driver: String, os_name: String) -> String:
 	if driver == "" or driver == "dummy":
@@ -1856,7 +1742,7 @@ static func graphics_api_of(driver: String, os_name: String) -> String:
 		"d3d12", "vulkan", "metal":
 			return driver
 		"opengl3":
-			return "opengles" if os_name == "Android" or os_name == "iOS" else "opengl"
+			return "opengl"
 		"opengl3_es", "opengl3_angle":
 			return "opengles"
 	return "other"
@@ -2193,7 +2079,7 @@ func _save_queue() -> void:
 		return
 	if _web_storage:
 		if _store_write(QUEUE_PATH, JSON.stringify(_queue)):
-			_queue_saved()
+			_queue_dirty = false
 		return
 	# Write a temp file, then rename, so a crash never leaves a cut-off queue.
 	var tmp := QUEUE_PATH + ".tmp"
@@ -2203,16 +2089,7 @@ func _save_queue() -> void:
 	file.store_string(JSON.stringify(_queue))
 	file.close()
 	if DirAccess.rename_absolute(tmp, QUEUE_PATH) == OK:
-		_queue_saved()
-
-
-## The queue is on disk: only now may the state say the install referrer was sent.
-func _queue_saved() -> void:
-	_queue_dirty = false
-	if _install_referrer_sent_pending:
-		_install_referrer_sent_pending = false
-		_cfg.set_value("install_referrer", "state", "sent")
-		_save_cfg()
+		_queue_dirty = false
 
 
 # Errors ----------------------------------------------------------------------
