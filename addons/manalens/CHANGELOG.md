@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:
+  - The Google Play install referrer. The SDK sends no `install_referrer` event. The folder `addons/manalens/android` (the export plugin and the AAR) is removed. If you update by copying the addon, delete the old `addons/manalens` folder first.
+  - `context.system.device_model`, and the Android and iOS rules for `os_version` and `graphics_api`.
+- The platform values `android` and `ios` stay, so a mobile build that has the SDK is not counted as another platform.
+- Desktop and web builds send the same events as before.
+
 ## 0.17.0 (2026-12-22)
 
 - Cross-domain links have a new code for each link: `get_cross_domain_url()` now puts a random link code (a UUID, version 8) in `mn_aid`, not the anonymous ID. The SDK sends one `alias` event with `link_id`, so Manalens knows that the code belongs to this game install. Only the first browser that opens a link joins the player, so a shared link no longer joins other players. The anonymous ID is no longer in the URL.

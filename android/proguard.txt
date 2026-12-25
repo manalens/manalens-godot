@@ -1,3 +1,0 @@
-# Godot creates the plugin by reflection from the manifest meta-data, and
-# calls its methods by name.
--keep class dev.manalens.godot.** { *; }
