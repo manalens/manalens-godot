@@ -747,6 +747,7 @@ func _more_modes(mode: String, result: Dictionary) -> void:
 		"editor_build": _editor_build_mode(result)
 		"steam_storefront": _steam_storefront_mode(result)
 		"check_events": await _check_events_mode(result)
+		"plain_http": _plain_http_mode(result)
 		_: _failures.append("unknown mode %s" % mode)
 
 
@@ -2652,3 +2653,41 @@ func _storefronts(values: Dictionary) -> Array:
 	_stop(sdk)
 	sdk.queue_free()
 	return out
+
+
+## The warnings that reach the console, for _plain_http_mode().
+class WarningLog extends Logger:
+	var lines: Array = []
+
+	func _log_error(_function: String, _file: String, _line: int, code: String, rationale: String, _editor_notify: bool, error_type: int, _backtraces: Array[ScriptBacktrace]) -> void:
+		if error_type == ERROR_TYPE_WARNING:
+			lines.append(rationale if rationale != "" else code)
+
+
+func _plain_http_mode(result: Dictionary) -> void:
+	_fresh()
+	var sdk = Manalens
+	for url in ["http://collect.example.com", "HTTP://192.168.1.20:3001/", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://127.0.0.1@example.com/", " http://example.com"]:
+		_check(sdk.is_plain_http(url), "no plain http: %s" % url)
+	for url in ["", "https://collect.example.com", "http://localhost", "http://localhost:3001/", "http://127.0.0.1:9", "http://127.1.2.3/x", "http://[::1]:3001"]:
+		_check(not sdk.is_plain_http(url), "plain http: %s" % url)
+	var log := WarningLog.new()
+	OS.add_logger(log)
+	var options := _options(OFFLINE_ENDPOINT, true)
+	sdk.init(options)
+	_check(log.lines.is_empty(), "a warning for a server on this machine: %s" % [log.lines])
+	sdk.set_endpoint("http://collect.example.com")
+	_check(log.lines.size() == 1 and String(log.lines[0]).contains("endpoint is an http:// URL"), "set_endpoint() warnings: %s" % [log.lines])
+	log.lines.clear()
+	sdk._options.api_endpoint = "http://api.example.com"
+	sdk.set_endpoint("https://collect.example.com")
+	_check(log.lines.size() == 1 and String(log.lines[0]).contains("api_endpoint is an http:// URL"), "api_endpoint warnings: %s" % [log.lines])
+	OS.remove_logger(log)
+	result["warnings"] = "ok"
+	# The dock's text for an answer whose "errors" is not a list.
+	const TestEvent := preload("res://addons/manalens/test_event.gd")
+	for body in ['{"errors": null}', '{"errors": 5}', '{"errors": {"code": "X"}}']:
+		var line := TestEvent.describe(HTTPRequest.RESULT_SUCCESS, 400, body)
+		_check(line == "Refused (HTTP 400). %s" % body, "describe(%s): %s" % [body, line])
+	var named := TestEvent.describe(HTTPRequest.RESULT_SUCCESS, 400, '{"errors": [{"code": "BAD", "message": "no"}]}')
+	_check(named == "Refused (HTTP 400). BAD: no", "describe() lost the errors: %s" % named)

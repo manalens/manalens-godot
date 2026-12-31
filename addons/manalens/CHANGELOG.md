@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The SDK logs a warning when `endpoint` or `api_endpoint` is an `http://` URL, because the data is then sent without encryption. The SDK still sends. A server on the same machine (`localhost`, `127.0.0.1`, `[::1]`) gives no warning.
+- Editor dock: the test event no longer stops with a script error when the `errors` field of the answer is not a list.
+
 ## 0.18.0 (2026-12-25)
 
 - Mobile games are not supported. Manalens is for games on PC, Mac, Linux, consoles, and the web, so the code for Android and iOS is removed:

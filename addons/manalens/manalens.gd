@@ -135,6 +135,8 @@ var _options := {
 	"enabled": true,
 	## The project publishable key (`mana_pk_...`).
 	"publishable_key": "",
+	## The collector URL. Use https://: with http:// the SDK logs a warning,
+	## except for a server on this machine.
 	"endpoint": "",
 	"app_version": "",
 	"build": "",
@@ -360,6 +362,7 @@ func init(options: Dictionary = {}) -> void:
 	if not key.begins_with("mana_pk_"):
 		push_error("Manalens: publishable_key must be the publishable key (mana_pk_...). Never put a secret key or an API key in a game build")
 		return
+	_warn_plain_http()
 	_options.flush_at = clampi(int(_options.flush_at), 1, 50)
 	_options.max_queue = maxi(int(_options.max_queue), int(_options.flush_at))
 	_check_label("app_version", 32)
@@ -945,6 +948,26 @@ func set_endpoint(endpoint: String) -> void:
 	_options.endpoint = endpoint
 	_backoff_until = 0.0
 	_failures = 0
+	_warn_plain_http()
+
+
+func _warn_plain_http() -> void:
+	if is_plain_http(String(_options.endpoint)):
+		push_warning("Manalens: endpoint is an http:// URL: events are sent without encryption. Use https:// in a build for players")
+	elif is_plain_http(String(_options.api_endpoint)):
+		push_warning("Manalens: api_endpoint is an http:// URL: the Steam ticket or itch.io key is sent without encryption. Use https:// in a build for players")
+
+
+## true for an http:// URL to another machine. A test server on this machine
+## (localhost, 127.0.0.1, [::1]) is not one.
+static func is_plain_http(url: String) -> bool:
+	var text := url.strip_edges().to_lower()
+	if not text.begins_with("http://"):
+		return false
+	var host := text.trim_prefix("http://").get_slice("/", 0).get_slice("?", 0).get_slice("#", 0)
+	host = host.substr(host.rfind("@") + 1)
+	host = host.get_slice("]", 0) + "]" if host.begins_with("[") else host.get_slice(":", 0)
+	return not (host in ["localhost", "[::1]"] or (host.begins_with("127.") and host.is_valid_ip_address()))
 
 
 func get_anonymous_id() -> String:

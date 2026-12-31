@@ -48,7 +48,8 @@ static func describe(result: int, status: int, text: String) -> String:
 	var reasons := ""
 	if typeof(parsed) == TYPE_DICTIONARY:
 		var parts: Array = []
-		for error in parsed.get("errors", []):
+		var errors = parsed.get("errors")
+		for error in (errors if errors is Array else []):
 			if typeof(error) == TYPE_DICTIONARY:
 				parts.append("%s: %s" % [error.get("code", "?"), error.get("message", "")])
 		if parts.is_empty() and typeof(parsed.get("error")) == TYPE_DICTIONARY:
