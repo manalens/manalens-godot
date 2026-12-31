@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.1 (2027-01-01)
 
 - The SDK logs a warning when `endpoint` or `api_endpoint` is an `http://` URL, because the data is then sent without encryption. The SDK still sends. A server on the same machine (`localhost`, `127.0.0.1`, `[::1]`) gives no warning.
 - Editor dock: the test event no longer stops with a script error when the `errors` field of the answer is not a list.
